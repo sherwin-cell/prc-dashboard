@@ -7,22 +7,28 @@ import {
   getDocs,
   serverTimestamp,
   runTransaction,
+  Timestamp,
   updateDoc,
   writeBatch,
 } from 'firebase/firestore';
 import { db } from '../../firebase/config';
 import { logAdminAction } from '../auditService'; // Adjust relative path based on where auditService.js is located
 import {
+  CancellationRequestStatus,
+  OfferClosedReason,
   OfferStatus,
   RequestStatus,
   canArchiveRequest,
   countsTowardMatch,
   isOfferConfirmed,
   isOfferPending,
+  isRequestCancellable,
   isRequestOpen,
   offerStatusLabel,
   outstandingUnitsOf,
+  pendingCancellationOf,
   requestStatusLabel,
+  reservedUnitsOf,
 } from '../../constants/statuses';
 import {
   SETTINGS_PATH,
@@ -126,6 +132,179 @@ export async function markRequestFulfilled(requestId, adminUser) {
     return { success: true, declined };
   } catch (error) {
     console.error('Error marking request fulfilled:', error);
+    return { success: false, error: error.message };
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Cancellation requests (X2)
+// ---------------------------------------------------------------------------
+
+/**
+ * Firestore commits at most 500 writes per transaction. Approving a
+ * cancellation writes the request, its summary and every offer it closes in
+ * ONE transaction (all or nothing), so it refuses above this, leaving
+ * everything unchanged, instead of closing only some offers.
+ */
+export const MAX_OFFERS_CLOSED_PER_CANCELLATION = 450;
+
+export const cancellationDecisionNoteError = (note, { required }) => {
+  const text = String(note ?? "").trim();
+  if (required && !text) return "Write a note for the requester explaining PRC's decision.";
+  if (text.length > 500) return "Keep the note under 500 characters.";
+  return null;
+};
+
+/** Offers a PRC-approved cancellation closes: still waiting for PRC, or confirmed but not donated. */
+export const closesOnCancellation = (status) => isOfferPending(status) || isOfferConfirmed(status);
+
+/** The decided request, kept in cancellationHistory (array items cannot hold server timestamps). */
+const decidedEntry = (pending, status, adminUser, note) => ({
+  ...pending,
+  status,
+  decidedAt: Timestamp.now(),
+  decidedBy: adminUser?.uid || 'admin',
+  decisionNote: String(note ?? "").trim(),
+});
+
+/**
+ * PRC approves the requester's cancellation request, atomically:
+ * - the request becomes cancelled (cancelledBy = the admin, so the backend
+ *   tells the requester PRC approved it) with the requester's reason;
+ * - the decision is recorded (cancellationRequest + cancellationHistory);
+ * - the donor-facing summary closes;
+ * - offers still waiting for PRC AND confirmed-but-not-donated offers become
+ *   rejected with rejectionReason "request_cancelled" (approvedAt, approvedBy
+ *   and donorCode are kept, so history shows they were confirmed). Donated,
+ *   withdrawn and already rejected offers are left as they are.
+ * Each donor whose offer closes gets one notification from the backend.
+ * PRC stock reservations are released by PRC in person; the result reports
+ * the reserved units so the portal can remind them.
+ */
+export async function approveCancellation(requestId, adminUser, note = "") {
+  try {
+    if (!adminUser?.uid) throw new Error("Administrator authentication is required.");
+    const noteError = cancellationDecisionNoteError(note, { required: false });
+    if (noteError) throw new Error(noteError);
+
+    const requestRef = doc(db, 'blood_requests', requestId);
+    const summaryRef = doc(db, 'request_summaries', requestId);
+    // Transactions cannot run queries: list the offers first, then re-read
+    // each one inside the transaction.
+    const offerRefs = (await getDocs(collection(db, 'blood_requests', requestId, 'offers'))).docs
+      .filter((offer) => closesOnCancellation(offer.data().status))
+      .map((offer) => offer.ref);
+    if (offerRefs.length > MAX_OFFERS_CLOSED_PER_CANCELLATION) {
+      throw new Error(
+        `This request has ${offerRefs.length} open donor offers, more than can be closed safely in one step ` +
+          `(${MAX_OFFERS_CLOSED_PER_CANCELLATION}). Nothing was changed. Contact the system administrator.`
+      );
+    }
+
+    const closed = { pending: 0, confirmed: 0 };
+    let reservedUnits = 0;
+    await runTransaction(db, async (tx) => {
+      // Read everything in parallel: with many offers, one-by-one reads would
+      // hold the transaction (and its locks) open far longer.
+      const [requestSnap, summarySnap, ...offerSnaps] = await Promise.all([
+        tx.get(requestRef),
+        tx.get(summaryRef),
+        ...offerRefs.map((ref) => tx.get(ref)),
+      ]);
+
+      if (!requestSnap.exists()) throw new Error('Blood request no longer exists.');
+      const request = requestSnap.data();
+      const pending = pendingCancellationOf(request);
+      if (!pending) {
+        throw new Error(
+          isRequestCancellable(request.status)
+            ? 'There is no cancellation request waiting for PRC on this request.'
+            : `This request is "${requestStatusLabel(request.status)}" and can no longer be cancelled.`
+        );
+      }
+      reservedUnits = reservedUnitsOf(request);
+
+      const uid = adminUser.uid;
+      tx.update(requestRef, {
+        status: RequestStatus.cancelled,
+        cancelledAt: serverTimestamp(),
+        cancelledBy: uid,
+        cancellationReason: pending.reason,
+        cancellationRequest: {
+          ...pending,
+          status: CancellationRequestStatus.approved,
+          decidedAt: serverTimestamp(),
+          decidedBy: uid,
+          decisionNote: String(note ?? '').trim(),
+        },
+        cancellationHistory: arrayUnion(decidedEntry(pending, CancellationRequestStatus.approved, adminUser, note)),
+        updatedAt: serverTimestamp(),
+      });
+      if (summarySnap.exists()) {
+        tx.update(summaryRef, { status: RequestStatus.cancelled, updatedAt: serverTimestamp() });
+      }
+
+      closed.pending = 0;
+      closed.confirmed = 0;
+      for (const snap of offerSnaps) {
+        // Skip offers withdrawn, donated or handled since they were listed.
+        if (!snap.exists() || !closesOnCancellation(snap.data().status)) continue;
+        if (isOfferConfirmed(snap.data().status)) closed.confirmed += 1;
+        else closed.pending += 1;
+        tx.update(snap.ref, {
+          status: OfferStatus.rejected,
+          rejectedAt: serverTimestamp(),
+          rejectedBy: uid,
+          rejectionReason: OfferClosedReason.requestCancelled,
+          updatedAt: serverTimestamp(),
+        });
+      }
+    });
+
+    await logAdminAction(
+      adminUser,
+      'APPROVE_REQUEST_CANCELLATION',
+      requestId,
+      `Cancellation approved; closed ${closed.confirmed} confirmed and ${closed.pending} pending offer(s)` +
+        (reservedUnits ? `; ${reservedUnits} PRC stock unit(s) were reserved` : '')
+    );
+    return { success: true, closed, reservedUnits };
+  } catch (error) {
+    console.error('Error approving cancellation:', error);
+    return { success: false, error: error.message };
+  }
+}
+
+/** PRC keeps the request open; the requester sees the note and may ask again. */
+export async function declineCancellation(requestId, note, adminUser) {
+  try {
+    if (!adminUser?.uid) throw new Error("Administrator authentication is required.");
+    const noteError = cancellationDecisionNoteError(note, { required: true });
+    if (noteError) throw new Error(noteError);
+
+    const requestRef = doc(db, 'blood_requests', requestId);
+    await runTransaction(db, async (tx) => {
+      const requestSnap = await tx.get(requestRef);
+      if (!requestSnap.exists()) throw new Error('Blood request no longer exists.');
+      const pending = pendingCancellationOf(requestSnap.data());
+      if (!pending) throw new Error('There is no cancellation request waiting for PRC on this request.');
+      tx.update(requestRef, {
+        cancellationRequest: {
+          ...pending,
+          status: CancellationRequestStatus.declined,
+          decidedAt: serverTimestamp(),
+          decidedBy: adminUser.uid,
+          decisionNote: String(note).trim(),
+        },
+        cancellationHistory: arrayUnion(decidedEntry(pending, CancellationRequestStatus.declined, adminUser, note)),
+        updatedAt: serverTimestamp(),
+      });
+    });
+
+    await logAdminAction(adminUser, 'DECLINE_REQUEST_CANCELLATION', requestId, `Cancellation declined: ${String(note).trim()}`);
+    return { success: true };
+  } catch (error) {
+    console.error('Error declining cancellation:', error);
     return { success: false, error: error.message };
   }
 }

@@ -24,6 +24,7 @@ import {
 } from "react-icons/lu";
 import { useBackendStatus } from "../hooks/useBackendStatus";
 import { usePendingRequestCount } from "../hooks/usePendingRequestCount";
+import { usePendingCancellationCount } from "../hooks/usePendingCancellationCount";
 
 const BACKEND_PILL = {
   online: { label: "Backend Online", dot: "bg-emerald-500", classes: "border-emerald-200 bg-emerald-50 text-emerald-800" },
@@ -59,7 +60,17 @@ const AdminLayout = () => {
   const location = useLocation();
   const [params, setParams] = useSearchParams();
   const [collapsed, setCollapsed] = useState(false);
-  const pendingCount = usePendingRequestCount();
+  const newRequestCount = usePendingRequestCount() || 0;
+  const cancellationCount = usePendingCancellationCount() || 0;
+  // Everything waiting for PRC: new requests and cancellation requests (X2).
+  const pendingCount = newRequestCount + cancellationCount;
+  const pendingTitle = [
+    newRequestCount && `${newRequestCount} new request(s) waiting for review`,
+    cancellationCount && `${cancellationCount} cancellation request(s)`,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  const pendingTab = !newRequestCount && cancellationCount ? "cancellation" : "pending";
   const backend = BACKEND_PILL[useBackendStatus()];
 
   const isDonorsPath = location.pathname.startsWith("/donors");
@@ -153,7 +164,7 @@ const AdminLayout = () => {
                     <span className="absolute right-3 top-2 h-2 w-2 rounded-full bg-[#F0545D] ring-2 ring-[#18181B]" />
                   ) : (
                     <span
-                      title={`${pendingCount} waiting for review`}
+                      title={pendingTitle}
                       className="ml-auto min-w-5 rounded-full bg-white px-1.5 text-center text-[10px] font-bold tabular-nums text-[#D91E2A]"
                     >
                       {pendingCount}
@@ -279,8 +290,8 @@ const AdminLayout = () => {
               {backend.label}
             </span>
             <Link
-              to="/blood-requests?tab=pending"
-              title={pendingCount ? `${pendingCount} request(s) waiting for review` : "No requests waiting for review"}
+              to={`/blood-requests?tab=${pendingTab}`}
+              title={pendingCount ? pendingTitle : "No requests waiting for review"}
               className="relative rounded-xl p-2 text-gray-500 transition-colors hover:bg-gray-100 hover:text-gray-800"
             >
               <LuBell size={19} />

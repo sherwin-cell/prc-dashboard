@@ -261,6 +261,67 @@ async function main() {
     offer("demo-donor-3", "B+", "approved", { donorCode: "DNR-0003", confirmedAt: daysAgo(1) })
   );
 
+  // 6-9. Cancellation requests waiting for PRC (X2).
+  const cancellationRequest = (reason) => ({
+    reason,
+    requestedAt: daysAgo(0, 3),
+    requestedBy: "demo-requester",
+    status: "pending",
+  });
+  // 6. Confirmed donor + PRC stock: PRC approves (closes the offers).
+  const toApprove = requestDoc("demo-requester", {
+    status: "matched",
+    bloodType: "O+",
+    unitsRequired: 3,
+    reviewedAt: daysAgo(2),
+    reviewedBy: adminUid,
+    matchedDonorCodes: ["DNR-0001"],
+    prcStock: { ...stockNotice, noticeCount: 1, chatMessageSent: false },
+    prcStockNotices: [stockNotice],
+    cancellationRequest: cancellationRequest(
+      "The patient's condition has changed and the request is no longer needed."
+    ),
+  });
+  await setDoc("blood_requests/demo-cancel-approve", toApprove);
+  await setDoc("request_summaries/demo-cancel-approve", summaryOf("demo-cancel-approve", toApprove, 1));
+  await setDoc(
+    "blood_requests/demo-cancel-approve/offers/demo-donor-1",
+    offer("demo-donor-1", "O+", "approved", { donorCode: "DNR-0001", approvedAt: daysAgo(1), approvedBy: adminUid })
+  );
+  await setDoc("blood_requests/demo-cancel-approve/offers/demo-donor-2", offer("demo-donor-2", "O+", "pending"));
+
+  // 7. PRC stock only: PRC keeps it open (declines the cancellation).
+  const toDecline = requestDoc("demo-requester", {
+    status: "active",
+    bloodType: "B+",
+    unitsRequired: 2,
+    reviewedAt: daysAgo(1),
+    reviewedBy: adminUid,
+    prcStock: { ...stockNotice, reservedUnits: 2, noticeCount: 1, chatMessageSent: false },
+    prcStockNotices: [{ ...stockNotice, reservedUnits: 2 }],
+    cancellationRequest: cancellationRequest("Found a donor outside Blood-Connect."),
+  });
+  await setDoc("blood_requests/demo-cancel-decline", toDecline);
+  await setDoc("request_summaries/demo-cancel-decline", summaryOf("demo-cancel-decline", toDecline, 0));
+
+  // 8-9. Many open offers: within the one-step limit, and above it.
+  for (const [id, count] of [["demo-cancel-many", 120], ["demo-cancel-too-many", 451]]) {
+    const many = requestDoc("demo-requester", {
+      status: "matched",
+      bloodType: "A+",
+      unitsRequired: 1,
+      reviewedAt: daysAgo(1),
+      reviewedBy: adminUid,
+      matchedDonorCodes: ["DNR-0002"],
+      cancellationRequest: cancellationRequest(`Duplicate request (${count} open offers test data).`),
+    });
+    await setDoc(`blood_requests/${id}`, many);
+    await setDoc(`request_summaries/${id}`, summaryOf(id, many, 1));
+    for (let i = 0; i < count; i++) {
+      await setDoc(`blood_requests/${id}/offers/bulk-${i}`, offer(`bulk-donor-${i}`, "A+", "pending"));
+    }
+  }
+
   // 5. Fulfilled.
   await setDoc(
     "blood_requests/demo-fulfilled",

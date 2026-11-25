@@ -7,6 +7,7 @@ import {
   RequestStatus,
   isRequestArchived,
   isRequestOpen,
+  pendingCancellationOf,
   requestStatusLabel,
   reservedUnitsOf,
   unitsNeededOf,
@@ -17,6 +18,8 @@ const norm = (value) => String(value ?? "").trim().toLowerCase();
 export const QUEUE_TABS = [
   { id: "all", label: "All" },
   { id: "pending", label: "Pending" },
+  // The requester asked to cancel after PRC committed blood (X2): PRC decides.
+  { id: "cancellation", label: "Cancellation Requests" },
   { id: "approved", label: "Approved / Matching" },
   { id: "prcStock", label: "PRC Stock Ready" },
   { id: "fulfilled", label: "Fulfilled" },
@@ -49,6 +52,8 @@ export { reservedUnitsOf };
 export function queueTabOf(request) {
   if (isRequestArchived(request)) return "closed";
   const status = norm(request?.status) || RequestStatus.pending;
+  // A pending cancellation request is PRC's next action, whatever the status.
+  if (pendingCancellationOf(request)) return "cancellation";
   if (status === RequestStatus.pending) return "pending";
   if (isRequestOpen(status)) return hasPrcStock(request) ? "prcStock" : "approved";
   if (status === RequestStatus.fulfilled) return "fulfilled";
@@ -89,7 +94,8 @@ export function urgencyOf(request, now = new Date()) {
 }
 
 /** Urgency matters only while PRC still has something to do. */
-export const showsUrgency = (request) => ["pending", "approved", "prcStock"].includes(queueTabOf(request));
+export const showsUrgency = (request) =>
+  ["pending", "cancellation", "approved", "prcStock"].includes(queueTabOf(request));
 
 export const requirementLabel = (request) => {
   const units = unitsNeededOf(request);
@@ -111,7 +117,7 @@ export function matchesSearch(request, text, requesterName = "") {
     .some((value) => norm(value).includes(wanted));
 }
 
-const ACTIVE_TABS = ["pending", "approved", "prcStock"];
+const ACTIVE_TABS = ["pending", "cancellation", "approved", "prcStock"];
 
 /** Requests PRC still acts on first, most urgent first; the rest newest first. */
 export function sortRequests(requests) {
@@ -132,11 +138,12 @@ const phMonth = (date) => {
 
 /** The four KPI cards, from the live request list. */
 export function requestKpis(requests, now = new Date()) {
-  const kpis = { pending: 0, critical: 0, criticalPending: 0, approved: 0, matched: 0, prcStock: 0, fulfilledThisMonth: 0 };
+  const kpis = { pending: 0, cancellation: 0, critical: 0, criticalPending: 0, approved: 0, matched: 0, prcStock: 0, fulfilledThisMonth: 0 };
   const month = phMonth(now);
   for (const request of requests) {
     const tab = queueTabOf(request);
     if (tab === "pending") kpis.pending += 1;
+    if (tab === "cancellation") kpis.cancellation += 1;
     if (tab === "approved" || tab === "prcStock") {
       kpis.approved += 1;
       if (norm(request.status) === RequestStatus.matched) kpis.matched += 1;

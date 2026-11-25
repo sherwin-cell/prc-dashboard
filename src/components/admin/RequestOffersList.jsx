@@ -205,7 +205,7 @@ const RequestOffersList = ({ requestId, requestStatus, unitsNeeded = 1, reserved
                       </span>
                     )}
                     <span className={`px-2 py-0.5 text-[10px] font-bold rounded-full uppercase ${offerStatusClasses(offer.status)}`}>
-                      {offerStatusLabel(offer.status)}
+                      {offerStatusLabel(offer.status, offer.rejectionReason)}
                     </span>
                   </div>
                   <p className="text-xs text-gray-600">

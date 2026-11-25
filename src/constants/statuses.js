@@ -141,7 +141,75 @@ export const reservedUnitsOf = (request) =>
 export const outstandingUnitsOf = (request) =>
   Math.max(0, unitsNeededOf(request) - reservedUnitsOf(request));
 
-export const offerStatusLabel = (status) => {
+// ---------------------------------------------------------------------------
+// Cancellation (X2)
+// ---------------------------------------------------------------------------
+
+/** Statuses the requester may still cancel from (firestore.rules cancellableRequestStatuses). */
+const REQUEST_CANCELLABLE = [
+  RequestStatus.pending,
+  RequestStatus.approved,
+  RequestStatus.active,
+  RequestStatus.matched,
+];
+export const isRequestCancellable = (status) => REQUEST_CANCELLABLE.includes(norm(status));
+
+// blood_requests/{id}.cancellationRequest.status
+export const CancellationRequestStatus = {
+  pending: "pending",
+  approved: "approved",
+  declined: "declined",
+};
+
+// offers/{id}.rejectionReason when PRC closes an offer because the request closed.
+export const OfferClosedReason = {
+  requestFulfilled: "request_fulfilled",
+  requestCancelled: "request_cancelled",
+};
+
+export const CancellationReviewReason = {
+  confirmedDonor: "confirmed_donor",
+  prcStock: "prc_stock",
+  readyForPickup: "ready_for_pickup",
+};
+
+export const cancellationReviewLabel = (reason) =>
+  ({
+    [CancellationReviewReason.confirmedDonor]: "A donor has been confirmed by PRC",
+    [CancellationReviewReason.prcStock]: "PRC has reserved blood from its stock",
+    [CancellationReviewReason.readyForPickup]: "Blood is ready for pickup",
+  })[reason] || reason;
+
+/**
+ * Why cancelling this request needs PRC's review (empty: the requester may
+ * cancel directly). Same as bloodCommitted() in firestore.rules and
+ * RequestCancellation in the app: a PRC-confirmed donor (matchedDonorCodes,
+ * or status matched), a CURRENT PRC reservation (prcStock.reservedUnits is a
+ * number > 0; prcStockNotices is only the notice log), or ready for pickup.
+ */
+export function cancellationReviewReasons(request) {
+  const reasons = [];
+  const status = norm(request?.status);
+  const codes = request?.matchedDonorCodes;
+  if ((Array.isArray(codes) && codes.length > 0) || status === RequestStatus.matched) {
+    reasons.push(CancellationReviewReason.confirmedDonor);
+  }
+  const reserved = request?.prcStock?.reservedUnits;
+  if (typeof reserved === "number" && reserved > 0) reasons.push(CancellationReviewReason.prcStock);
+  if (status === "ready_for_pickup") reasons.push(CancellationReviewReason.readyForPickup);
+  return reasons;
+}
+
+export const needsCancellationReview = (request) => cancellationReviewReasons(request).length > 0;
+
+/** The requester's cancellation request waiting for PRC, or null. */
+export const pendingCancellationOf = (request) =>
+  norm(request?.cancellationRequest?.status) === CancellationRequestStatus.pending &&
+  isRequestCancellable(request?.status)
+    ? request.cancellationRequest
+    : null;
+
+export const offerStatusLabel = (status, rejectionReason) => {
   switch (norm(status)) {
     case "":
     case OfferStatus.pending:
@@ -150,7 +218,9 @@ export const offerStatusLabel = (status) => {
     case OfferStatus.legacyAccepted:
       return "Confirmed by PRC";
     case OfferStatus.rejected:
-      return "Declined";
+      return norm(rejectionReason) === OfferClosedReason.requestCancelled
+        ? "Closed: request cancelled"
+        : "Declined";
     case OfferStatus.withdrawn:
       return "Withdrawn by donor";
     case OfferStatus.donated:

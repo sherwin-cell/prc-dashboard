@@ -26,15 +26,18 @@ import {
   saveReviewChecklistItem,
 } from "../../services/firestore/requestService";
 import {
+  CancellationRequestStatus,
   RequestStatus,
   canArchiveRequest,
   isRequestArchived,
+  isRequestCancellable,
   isRequestOpen,
   requestStatusClasses,
   outstandingUnitsOf,
   requestStatusLabel,
   unitsNeededOf,
 } from "../../constants/statuses";
+import CancellationReview from "./CancellationReview";
 import PrcStockModal from "./PrcStockModal";
 import {
   formatDate,
@@ -119,6 +122,16 @@ const BloodRequestDetail = ({ request: reqData, requester, onBack, wide = false 
   const id = reqData.idVerification || {};
   const hasIdPhotos = Boolean(id.frontIdImageUrl || id.backIdImageUrl);
   const requesterName = userNameOf(requester) || "Unknown requester";
+  const requesterId = reqData.requesterId || reqData.userId;
+  // cancelledBy is the admin when PRC approved a cancellation request (X2).
+  const approvedByPrc =
+    status === RequestStatus.cancelled &&
+    reqData.cancellationRequest?.status === CancellationRequestStatus.approved &&
+    reqData.cancelledBy !== requesterId;
+  const lastDeclined =
+    isRequestCancellable(status) && reqData.cancellationRequest?.status === CancellationRequestStatus.declined
+      ? reqData.cancellationRequest
+      : null;
 
   const checklist = reqData.reviewChecklist || {};
   const requiredItems = CHECKLIST.filter((item) => item.id !== "idMatches" || hasIdPhotos);
@@ -339,13 +352,33 @@ const BloodRequestDetail = ({ request: reqData, requester, onBack, wide = false 
             <button onClick={() => setActionError("")} className="font-bold text-rose-500 hover:text-rose-700">Dismiss</button>
           </div>
         )}
+        {!archived && <CancellationReview request={reqData} onDone={flash} />}
         {status === RequestStatus.cancelled && (
           <div role="status" className="flex items-start gap-2.5 rounded-2xl border border-gray-300 bg-gray-100 p-3 text-xs text-gray-800">
             <LuBan size={16} className="mt-0.5 shrink-0" />
-            <div>
-              <p className="font-bold">The requester cancelled this request.</p>
-              <p className="text-gray-600">No further PRC action is needed. Waiting donor offers can still be declined to close them out.</p>
-            </div>
+            {approvedByPrc ? (
+              <div>
+                <p className="font-bold">PRC approved the requester's cancellation request.</p>
+                <p className="text-gray-600">
+                  Reason: {reqData.cancellationReason || "not given"}. Open donor offers were closed when it was approved.
+                  {reserved > 0 && ` ${reserved} PRC stock unit(s) were reserved: make sure they were released.`}
+                </p>
+              </div>
+            ) : (
+              <div>
+                <p className="font-bold">The requester cancelled this request.</p>
+                <p className="text-gray-600">
+                  {reqData.cancellationReason ? `Reason: ${reqData.cancellationReason}. ` : ""}No further PRC action is
+                  needed. Waiting donor offers can still be declined to close them out.
+                </p>
+              </div>
+            )}
+          </div>
+        )}
+        {lastDeclined && (
+          <div className="rounded-2xl border border-gray-200 bg-white p-3 text-xs text-gray-700" data-testid="cancellation-declined">
+            <span className="font-bold">Cancellation request declined</span> {formatDate(lastDeclined.decidedAt, true)}: "
+            {lastDeclined.decisionNote}". The requester may ask again.
           </div>
         )}
 

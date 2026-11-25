@@ -7,6 +7,7 @@ export const TS = "SERVER_TIMESTAMP";
 
 export function createFakeFirestore() {
   const docs = new Map(); // "a/b/c/d" -> data
+  const hooks = { beforeTransaction: null };
 
   const pathOf = (segments) => segments.join("/");
   const snapshot = (path) => ({
@@ -54,19 +55,26 @@ export function createFakeFirestore() {
       );
       return { docs: children.map(snapshot), size: children.length };
     },
-    runTransaction: async (_db, fn) =>
-      fn({
+    runTransaction: async (_db, fn) => {
+      // Lets a test change data between a service's pre-reads and its transaction.
+      if (hooks.beforeTransaction) await hooks.beforeTransaction();
+      return fn({
         get: async (ref) => snapshot(ref.path),
         set: (ref, data, options) => {
           docs.set(ref.path, options?.merge ? { ...(docs.get(ref.path) || {}), ...data } : { ...data });
         },
         update: (ref, fields) => applyUpdate(ref.path, fields),
-      }),
+      });
+    },
   };
 
   return {
     api,
-    reset: () => docs.clear(),
+    hooks,
+    reset: () => {
+      docs.clear();
+      hooks.beforeTransaction = null;
+    },
     seed: (path, data) => docs.set(path, structuredClone(data)),
     read: (path) => (docs.has(path) ? structuredClone(docs.get(path)) : undefined),
   };

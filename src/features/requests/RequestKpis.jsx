@@ -23,10 +23,15 @@ export default function RequestKpis({ kpis, loading, onPick }) {
       <Card
         label="Pending review"
         value={show(kpis.pending)}
-        note="Waiting for PRC to check the BRF and ID"
+        note={
+          !loading && kpis.cancellation
+            ? `+ ${kpis.cancellation} cancellation request${kpis.cancellation === 1 ? "" : "s"} to review`
+            : "Waiting for PRC to check the BRF and ID"
+        }
         icon={<LuClock size={20} />}
         iconClasses="bg-amber-100 text-amber-700"
-        onClick={() => onPick({ tab: "pending" })}
+        // With only cancellation requests waiting, open those.
+        onClick={() => onPick({ tab: !kpis.pending && kpis.cancellation ? "cancellation" : "pending" })}
       />
 
       {/* Featured: needed today or overdue and still open. */}
