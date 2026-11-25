@@ -21,8 +21,8 @@ import {
   isOfferPending,
   isRequestOpen,
   offerStatusLabel,
+  outstandingUnitsOf,
   requestStatusLabel,
-  unitsNeededOf,
 } from '../../constants/statuses';
 import { postDonationAvailability, todayPhilippines } from './donorService';
 
@@ -404,6 +404,28 @@ export async function deleteRequest(requestId, adminUser) {
  * Each confirmed or donated offer covers one unit. Safe to call repeatedly.
  * Resolves to { success, status, changed }.
  */
+/**
+ * The status a request should move to, or null to keep it.
+ *
+ * Donors cover only the outstanding units (units needed minus PRC's
+ * reserved stock). A request PRC covers completely (outstanding 0) is not
+ * "matched" by donors: it stays open for PRC release. Pure, for tests.
+ */
+export function nextMatchStatus(status, confirmedDonors, outstandingUnits) {
+  const s = String(status || '').trim().toLowerCase();
+  if (
+    (s === RequestStatus.approved || s === RequestStatus.active) &&
+    outstandingUnits > 0 &&
+    confirmedDonors >= outstandingUnits
+  ) {
+    return RequestStatus.matched;
+  }
+  if (s === RequestStatus.matched && confirmedDonors < outstandingUnits) {
+    return RequestStatus.active;
+  }
+  return null;
+}
+
 export async function reconcileMatchedStatus(requestId, adminUser) {
   try {
     const requestRef = doc(db, 'blood_requests', requestId);
@@ -419,13 +441,7 @@ export async function reconcileMatchedStatus(requestId, adminUser) {
 
       const request = requestSnap.data();
       const status = String(request.status || '').trim().toLowerCase();
-      const needed = unitsNeededOf(request);
-      let next = null;
-      if ((status === RequestStatus.approved || status === RequestStatus.active) && covered >= needed) {
-        next = RequestStatus.matched;
-      } else if (status === RequestStatus.matched && covered < needed) {
-        next = RequestStatus.active;
-      }
+      const next = nextMatchStatus(status, covered, outstandingUnitsOf(request));
       result = { status: next || status, changed: Boolean(next) };
       if (!next) return;
 
@@ -442,8 +458,8 @@ export async function reconcileMatchedStatus(requestId, adminUser) {
         `UPDATE_REQUEST_STATUS_${result.status.toUpperCase()}`,
         requestId,
         result.status === RequestStatus.matched
-          ? `Confirmed donors cover the units needed (${covered})`
-          : `Reopened to donors: confirmed donors (${covered}) no longer cover the units needed`
+          ? `Confirmed donors (${covered}) cover the outstanding units`
+          : `Reopened to donors: confirmed donors (${covered}) no longer cover the outstanding units`
       );
     }
     return { success: true, ...result, covered };

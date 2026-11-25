@@ -129,6 +129,18 @@ export const countsTowardMatch = (status) =>
 export const unitsNeededOf = (request) =>
   Math.max(1, Number(request?.unitsRequired ?? request?.unitsNeeded ?? 1) || 1);
 
+/** Units PRC reserved from its own stock (latest PRC stock notice). */
+export const reservedUnitsOf = (request) =>
+  Math.max(0, Number(request?.prcStock?.reservedUnits) || 0);
+
+/**
+ * Units still to come from donors after PRC's reservation (Chapter 1:
+ * "matching applies to the outstanding units"). Same as outstanding_units in
+ * blood_connect_backend (prc_stock/model.py).
+ */
+export const outstandingUnitsOf = (request) =>
+  Math.max(0, unitsNeededOf(request) - reservedUnitsOf(request));
+
 export const offerStatusLabel = (status) => {
   switch (norm(status)) {
     case "":

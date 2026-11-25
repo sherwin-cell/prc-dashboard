@@ -40,7 +40,7 @@ function offerDonorContact(offer, donor) {
   return text(offer?.donorContact) || "N/A";
 }
 
-const RequestOffersList = ({ requestId, requestStatus, unitsNeeded = 1 }) => {
+const RequestOffersList = ({ requestId, requestStatus, unitsNeeded = 1, reservedUnits = 0 }) => {
   const { currentUser } = useAuth();
   const [offers, setOffers] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -105,8 +105,11 @@ const RequestOffersList = ({ requestId, requestStatus, unitsNeeded = 1 }) => {
   );
   const activeCount = offers.filter((o) => isOfferPending(o.status) || isOfferConfirmed(o.status)).length;
   const covered = offers.filter((o) => countsTowardMatch(o.status)).length;
+  // Donors cover only what PRC's reserved stock does not (outstanding units).
+  const reserved = Math.min(Math.max(0, reservedUnits), unitsNeeded);
+  const outstanding = unitsNeeded - reserved;
   // A confirmed donor withdrew after the request was matched.
-  const matchedButShort = requestStatus === RequestStatus.matched && covered < unitsNeeded;
+  const matchedButShort = requestStatus === RequestStatus.matched && covered < outstanding;
 
   return (
     <div className="space-y-3">
@@ -114,11 +117,20 @@ const RequestOffersList = ({ requestId, requestStatus, unitsNeeded = 1 }) => {
         Donor Offers ({activeCount} active / {offers.length} total)
       </h4>
 
-      <p className="text-xs text-gray-600">
-        Confirmed donors cover <span className="font-bold text-gray-900 tabular-nums">{Math.min(covered, unitsNeeded)}</span> of{" "}
-        <span className="font-bold text-gray-900 tabular-nums">{unitsNeeded}</span> unit{unitsNeeded === 1 ? "" : "s"} needed.
-        {requestOpen && requestStatus !== RequestStatus.matched && covered < unitsNeeded &&
-          " The request is marked Donor matched automatically once every unit is covered."}
+      <p className="text-xs text-gray-600" data-testid="offer-coverage">
+        {outstanding === 0 ? (
+          <>PRC stock covers all {unitsNeeded} unit{unitsNeeded === 1 ? "" : "s"} needed; no donors are needed.</>
+        ) : (
+          <>
+            Confirmed donors cover <span className="font-bold text-gray-900 tabular-nums">{Math.min(covered, outstanding)}</span> of{" "}
+            <span className="font-bold text-gray-900 tabular-nums">{outstanding}</span> outstanding unit{outstanding === 1 ? "" : "s"}
+            {reserved > 0
+              ? ` (${unitsNeeded} needed, ${reserved} reserved from PRC stock).`
+              : "."}
+            {requestOpen && requestStatus !== RequestStatus.matched && covered < outstanding &&
+              " The request is marked Donor matched automatically once every outstanding unit is covered."}
+          </>
+        )}
       </p>
 
       {matchedButShort && (

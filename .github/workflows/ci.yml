@@ -1,4 +1,4 @@
-# Lints and builds the portal on every push and pull request. Uses no
+# Lints, tests and builds the portal on every push and pull request. Uses no
 # secrets: the build gets placeholder values (VITE_* values are baked into the
 # bundle, and this build is never deployed).
 name: CI
@@ -29,6 +29,7 @@ jobs:
 
       - run: npm ci
       - run: npm run lint
+      - run: npm test
 
       - name: Build
         run: npm run build

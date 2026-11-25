@@ -1,0 +1,61 @@
+// In-memory stand-in for the Firestore functions the admin services use, so
+// workflows (confirm/decline/donate, matched status) can be tested without
+// Firebase. Only the functions the services call are replaced; tests merge
+// these over the real module with vi.mock("firebase/firestore", ...).
+
+export const TS = "SERVER_TIMESTAMP";
+
+export function createFakeFirestore() {
+  const docs = new Map(); // "a/b/c/d" -> data
+
+  const pathOf = (segments) => segments.join("/");
+  const snapshot = (path) => ({
+    id: path.split("/").pop(),
+    ref: { path },
+    exists: () => docs.has(path),
+    data: () => (docs.has(path) ? structuredClone(docs.get(path)) : undefined),
+  });
+
+  function applyUpdate(path, fields) {
+    if (!docs.has(path)) throw new Error(`No document to update: ${path}`);
+    const next = { ...docs.get(path) };
+    for (const [key, value] of Object.entries(fields)) {
+      if (value && value.__arrayUnion) {
+        const current = Array.isArray(next[key]) ? next[key] : [];
+        next[key] = [...current, ...value.__arrayUnion.filter((v) => !current.includes(v))];
+      } else {
+        next[key] = value;
+      }
+    }
+    docs.set(path, next);
+  }
+
+  const api = {
+    doc: (_db, ...segments) => ({ path: pathOf(segments) }),
+    collection: (_db, ...segments) => ({ path: pathOf(segments) }),
+    serverTimestamp: () => TS,
+    arrayUnion: (...values) => ({ __arrayUnion: values }),
+    getDocs: async (ref) => {
+      const prefix = `${ref.path}/`;
+      const children = [...docs.keys()].filter(
+        (p) => p.startsWith(prefix) && !p.slice(prefix.length).includes("/")
+      );
+      return { docs: children.map(snapshot), size: children.length };
+    },
+    runTransaction: async (_db, fn) =>
+      fn({
+        get: async (ref) => snapshot(ref.path),
+        set: (ref, data, options) => {
+          docs.set(ref.path, options?.merge ? { ...(docs.get(ref.path) || {}), ...data } : { ...data });
+        },
+        update: (ref, fields) => applyUpdate(ref.path, fields),
+      }),
+  };
+
+  return {
+    api,
+    reset: () => docs.clear(),
+    seed: (path, data) => docs.set(path, structuredClone(data)),
+    read: (path) => (docs.has(path) ? structuredClone(docs.get(path)) : undefined),
+  };
+}

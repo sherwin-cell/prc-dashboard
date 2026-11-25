@@ -21,6 +21,7 @@ import {
   archiveRequest,
   deleteRequest,
   markRequestFulfilled,
+  reconcileMatchedStatus,
   restoreRequest,
   saveReviewChecklistItem,
 } from "../../services/firestore/requestService";
@@ -30,6 +31,7 @@ import {
   isRequestArchived,
   isRequestOpen,
   requestStatusClasses,
+  outstandingUnitsOf,
   requestStatusLabel,
   unitsNeededOf,
 } from "../../constants/statuses";
@@ -177,6 +179,8 @@ const BloodRequestDetail = ({ request: reqData, requester, onBack, wide = false 
         bloodType: reqData.bloodType ?? null,
         component: reqData.component ?? null,
         unitsRequired: reqData.unitsRequired ?? null,
+        // Donors are asked only for units PRC's stock does not cover.
+        outstandingUnits: outstandingUnitsOf(reqData),
         urgency: reqData.urgency ?? null,
         // The hospital is shown to donors; the patient stays anonymous.
         hospitalName: reqData.hospitalName ?? null,
@@ -523,7 +527,7 @@ const BloodRequestDetail = ({ request: reqData, requester, onBack, wide = false 
 
         {!isPending && status !== RequestStatus.rejected && (
           <section className="rounded-2xl border border-gray-200 bg-white p-4 shadow-xs">
-            <RequestOffersList requestId={reqData.id} requestStatus={status} unitsNeeded={units} />
+            <RequestOffersList requestId={reqData.id} requestStatus={status} unitsNeeded={units} reservedUnits={reserved} />
           </section>
         )}
 
@@ -562,6 +566,17 @@ const BloodRequestDetail = ({ request: reqData, requester, onBack, wide = false 
             if (!result.notificationCreated) parts.push("(They had already been notified of this exact notice.)");
             if (result.chatMessageSent) parts.push("Support chat message sent.");
             flash(parts.join(" "));
+            // The new reservation changes the outstanding units, which can
+            // complete (or reopen) donor matching.
+            reconcileMatchedStatus(reqData.id, currentUser).then((match) => {
+              if (match.success && match.changed) {
+                flash(
+                  match.status === RequestStatus.matched
+                    ? "PRC stock and confirmed donors now cover every unit. The request is marked Donor matched."
+                    : "The request was reopened to donors for its outstanding units."
+                );
+              }
+            });
           }}
         />
       )}

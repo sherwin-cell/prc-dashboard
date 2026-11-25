@@ -8,6 +8,7 @@ import {
   isRequestArchived,
   isRequestOpen,
   requestStatusLabel,
+  reservedUnitsOf,
   unitsNeededOf,
 } from "../../constants/statuses";
 
@@ -41,7 +42,8 @@ export const prcStockNoticesOf = (request) =>
 export const hasPrcStock = (request) =>
   prcStockNoticesOf(request).length > 0 || Boolean(request?.prcStock);
 
-export const reservedUnitsOf = (request) => Number(request?.prcStock?.reservedUnits) || 0;
+// Defined with unitsNeededOf / outstandingUnitsOf; re-exported for callers.
+export { reservedUnitsOf };
 
 /** The single tab a request belongs to (besides "All"). */
 export function queueTabOf(request) {
