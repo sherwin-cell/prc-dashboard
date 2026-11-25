@@ -32,15 +32,21 @@ import {
   isRequestArchived,
   isRequestCancellable,
   isRequestOpen,
+  NO_UNITS_RELEASED_LABEL,
+  PARTIALLY_FULFILLED_LABEL,
+  requestStateLabel,
   requestStatusClasses,
   outstandingUnitsOf,
   requestStatusLabel,
   unitsNeededOf,
 } from "../../constants/statuses";
+import { isPickupOverdue, quantities } from "../../services/firestore/fulfillment";
 import CancellationReview from "./CancellationReview";
+import FulfillmentPanel from "./FulfillmentPanel";
 import PrcStockModal from "./PrcStockModal";
 import {
   formatDate,
+  needsExpiryReview,
   neededByOf,
   prcStockNoticesOf,
   requirementLabel,
@@ -111,6 +117,7 @@ const BloodRequestDetail = ({ request: reqData, requester, onBack, wide = false 
   const [busy, setBusy] = useState(false);
   const [stockOpen, setStockOpen] = useState(false);
   const [savingItem, setSavingItem] = useState("");
+  const [returnStock, setReturnStock] = useState(false); // closing short: also return reserved PRC stock
 
   const status = reqData.status || RequestStatus.pending;
   const isPending = status === RequestStatus.pending;
@@ -119,6 +126,10 @@ const BloodRequestDetail = ({ request: reqData, requester, onBack, wide = false 
   const units = unitsNeededOf(reqData);
   const reserved = reservedUnitsOf(reqData);
   const urgency = urgencyOf(reqData);
+  // Step 4 accounting (offers only change donor coverage, not shown here).
+  const q = quantities(reqData, []);
+  const pickupOverdue = isPickupOverdue(reqData);
+  const expiryReview = needsExpiryReview(reqData);
   const id = reqData.idVerification || {};
   const hasIdPhotos = Boolean(id.frontIdImageUrl || id.backIdImageUrl);
   const requesterName = userNameOf(requester) || "Unknown requester";
@@ -194,6 +205,9 @@ const BloodRequestDetail = ({ request: reqData, requester, onBack, wide = false 
         unitsRequired: reqData.unitsRequired ?? null,
         // Donors are asked only for units PRC's stock does not cover.
         outstandingUnits: outstandingUnitsOf(reqData),
+        // Step 4: a pending request has no offers, so donors are needed
+        // exactly when units are outstanding.
+        acceptingOffers: outstandingUnitsOf(reqData) > 0,
         urgency: reqData.urgency ?? null,
         // The hospital is shown to donors; the patient stays anonymous.
         hospitalName: reqData.hospitalName ?? null,
@@ -225,11 +239,23 @@ const BloodRequestDetail = ({ request: reqData, requester, onBack, wide = false 
       if (action === "approve" || action === "reject") {
         message = await review(action);
       } else {
-        const run = { fulfill: markRequestFulfilled, archive: archiveRequest, restore: restoreRequest, delete: deleteRequest }[action];
-        const result = await run(reqData.id, currentUser);
+        const run = { archive: archiveRequest, restore: restoreRequest, delete: deleteRequest }[action];
+        const result =
+          action === "fulfill"
+            ? await markRequestFulfilled(reqData.id, currentUser, {
+                returnStock,
+                expectedRevision: reqData.fulfillmentRevision ?? 0,
+              })
+            : await run(reqData.id, currentUser);
         if (!result.success) throw new Error(result.error || `Could not ${CONFIRM_COPY[action].verb} the request.`);
         message = {
-          fulfill: `Marked fulfilled${result.declined ? `; ${result.declined} waiting offer(s) declined` : ""}.`,
+          fulfill: `${
+            q.remaining === 0
+              ? "Marked fulfilled"
+              : q.released > 0
+                ? `Completed as partially fulfilled (${q.released} of ${q.N} released)`
+                : `Closed with no units released (0 of ${q.N})`
+          }${result.declined ? `; ${result.declined} waiting offer(s) declined` : ""}.`,
           archive: "Request archived. It is in the Archived tab.",
           restore: "Request restored.",
           delete: "Request deleted.",
@@ -242,6 +268,7 @@ const BloodRequestDetail = ({ request: reqData, requester, onBack, wide = false 
       }
       flash(message);
       setConfirm(null);
+      setReturnStock(false);
     } catch (error) {
       console.error(`Error (${action}) on request:`, error);
       setActionError(error.message || "Something went wrong.");
@@ -269,12 +296,23 @@ const BloodRequestDetail = ({ request: reqData, requester, onBack, wide = false 
             <div className="flex flex-wrap items-center gap-2">
               <h2 className="truncate text-lg font-bold text-gray-900">{reqData.patientName || "Unnamed patient"}</h2>
               <span className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider ${requestStatusClasses(status)}`}>
-                {requestStatusLabel(status)}
+                {requestStateLabel(reqData)}
               </span>
+              {pickupOverdue && (
+                <span className="rounded-full bg-rose-600 px-2.5 py-0.5 text-[10px] font-bold uppercase text-white">Pickup overdue</span>
+              )}
+              {expiryReview && (
+                <span
+                  className="rounded-full bg-amber-100 px-2.5 py-0.5 text-[10px] font-bold uppercase text-amber-800"
+                  title="Blood is committed, so the request was not expired automatically"
+                >
+                  Past needed-by date: PRC review
+                </span>
+              )}
               {archived && <span className="rounded-full bg-gray-200 px-2.5 py-0.5 text-[10px] font-bold uppercase text-gray-700">Archived</span>}
               {reserved > 0 && (
                 <span className="inline-flex items-center gap-1 rounded-full bg-violet-100 px-2.5 py-0.5 text-[10px] font-bold uppercase text-violet-800">
-                  <LuPackageCheck size={11} /> PRC stock ready
+                  <LuPackageCheck size={11} /> PRC stock reserved
                 </span>
               )}
             </div>
@@ -362,6 +400,7 @@ const BloodRequestDetail = ({ request: reqData, requester, onBack, wide = false 
                 <p className="text-gray-600">
                   Reason: {reqData.cancellationReason || "not given"}. Open donor offers were closed when it was approved.
                   {reserved > 0 && ` ${reserved} PRC stock unit(s) were reserved: make sure they were released.`}
+                  {q.released > 0 && ` ${q.released} of ${q.N} unit(s) had already been released to the requester; that record is kept.`}
                 </p>
               </div>
             ) : (
@@ -558,9 +597,11 @@ const BloodRequestDetail = ({ request: reqData, requester, onBack, wide = false 
           </div>
         )}
 
+        {!isPending && status !== RequestStatus.rejected && <FulfillmentPanel request={reqData} onNotice={flash} />}
+
         {!isPending && status !== RequestStatus.rejected && (
           <section className="rounded-2xl border border-gray-200 bg-white p-4 shadow-xs">
-            <RequestOffersList requestId={reqData.id} requestStatus={status} unitsNeeded={units} reservedUnits={reserved} />
+            <RequestOffersList request={reqData} />
           </section>
         )}
 
@@ -639,10 +680,42 @@ const BloodRequestDetail = ({ request: reqData, requester, onBack, wide = false 
               <p className="text-xs text-gray-500">The request is published to matching donors and they are alerted.</p>
             )}
             {confirm === "fulfill" && (
-              <p className="text-xs text-gray-500">
-                Offers still waiting for PRC are declined automatically and those donors are told they were not needed. Confirmed
-                donors stay, so you can still record their donations.
-              </p>
+              <div className="space-y-2 text-xs" data-testid="closing-short">
+                {q.remaining > 0 ? (
+                  <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-amber-950">
+                    <p className="font-bold">{q.released > 0 ? PARTIALLY_FULFILLED_LABEL : NO_UNITS_RELEASED_LABEL}</p>
+                    <dl className="mt-1 grid grid-cols-3 gap-2 text-center">
+                      {[["Requested", q.N], ["Released", q.released], ["Remaining", q.remaining]].map(([label, n]) => (
+                        <div key={label} className="rounded-lg bg-white py-1.5">
+                          <dt className="text-[10px] font-bold uppercase text-amber-700">{label}</dt>
+                          <dd className="text-lg font-black tabular-nums">{n}</dd>
+                        </div>
+                      ))}
+                    </dl>
+                    <p className="mt-2">
+                      Only {q.released} of {q.N} unit(s) were recorded as released. The request closes as fulfilled and shows these
+                      numbers to the requester. If more blood was handed over, record the release first.
+                    </p>
+                  </div>
+                ) : (
+                  <p className="text-gray-500">All {q.N} requested unit(s) are recorded as released.</p>
+                )}
+                <ul className="list-disc space-y-1 pl-5 text-gray-600">
+                  {q.readyTotal > 0 && <li>{q.readyTotal} unit(s) ready for pickup will be marked no longer ready.</li>}
+                  {q.allocatedOpen > 0 && <li>{q.allocatedOpen} allocated donor unit(s) not released will be returned to PRC.</li>}
+                  <li>Offers still waiting for PRC are declined and those donors are told they were not needed.</li>
+                  <li>Released units and the fulfillment history are kept.</li>
+                </ul>
+                {q.S > 0 && (
+                  <label className="flex items-start gap-2 rounded-xl border border-violet-200 bg-violet-50 p-2.5 font-semibold text-violet-950">
+                    <input type="checkbox" className="mt-0.5 accent-violet-600" checked={returnStock} onChange={(e) => setReturnStock(e.target.checked)} />
+                    <span>
+                      Return the {q.S} reserved PRC unit(s) to stock
+                      <span className="block font-normal text-violet-800">Recorded in the history. Leave unticked if PRC handles it separately.</span>
+                    </span>
+                  </label>
+                )}
+              </div>
             )}
             {confirm === "archive" && (
               <p className="text-xs text-gray-500">The requester keeps seeing its final status in the app. You can restore it from the Archived tab.</p>
@@ -651,7 +724,7 @@ const BloodRequestDetail = ({ request: reqData, requester, onBack, wide = false 
               <p className="text-xs text-gray-500">This permanently removes the request, its donor offers and its donor-facing summary. It cannot be undone.</p>
             )}
             <div className="flex gap-3 pt-2">
-              <button onClick={() => setConfirm(null)} className="flex-1 rounded-xl border border-gray-300 px-4 py-2.5 text-xs font-semibold text-gray-700 hover:bg-gray-50">
+              <button onClick={() => { setConfirm(null); setReturnStock(false); }} className="flex-1 rounded-xl border border-gray-300 px-4 py-2.5 text-xs font-semibold text-gray-700 hover:bg-gray-50">
                 Cancel
               </button>
               <button
@@ -659,7 +732,13 @@ const BloodRequestDetail = ({ request: reqData, requester, onBack, wide = false 
                 disabled={busy || (confirm === "reject" && !rejectionReason.trim())}
                 className={`flex-1 rounded-xl px-4 py-2.5 text-xs font-semibold text-white shadow-xs disabled:opacity-50 ${CONFIRM_COPY[confirm].color}`}
               >
-                {busy ? "Working..." : CONFIRM_COPY[confirm].button}
+                {busy
+                  ? "Working..."
+                  : confirm === "fulfill" && q.remaining > 0
+                    ? q.released > 0
+                      ? "Complete as partially fulfilled"
+                      : "Close with no units released"
+                    : CONFIRM_COPY[confirm].button}
               </button>
             </div>
           </div>

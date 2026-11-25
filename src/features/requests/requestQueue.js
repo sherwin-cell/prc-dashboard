@@ -1,17 +1,20 @@
 // Tabs, urgency, filters, KPIs and CSV export for the Blood Requests page.
 // Status values are the existing ones (constants/statuses.js); "PRC Stock
 // Ready" is an open request with a PRC stock notice (prcStock, written by
-// blood_connect_backend prc_stock/), not a separate status.
+// blood_connect_backend prc_stock/), not a separate status. "Ready for
+// Pickup" is the Step 4 status (PRC confirmed blood is ready for release).
 
 import {
   RequestStatus,
   isRequestArchived,
   isRequestOpen,
   pendingCancellationOf,
-  requestStatusLabel,
+  releasedUnitsOf,
+  requestStateLabel,
   reservedUnitsOf,
   unitsNeededOf,
 } from "../../constants/statuses";
+import { isPickupOverdue } from "../../services/firestore/fulfillment";
 
 const norm = (value) => String(value ?? "").trim().toLowerCase();
 
@@ -21,7 +24,10 @@ export const QUEUE_TABS = [
   // The requester asked to cancel after PRC committed blood (X2): PRC decides.
   { id: "cancellation", label: "Cancellation Requests" },
   { id: "approved", label: "Approved / Matching" },
-  { id: "prcStock", label: "PRC Stock Ready" },
+  // Open requests with PRC stock reserved (not yet ready for pickup).
+  { id: "prcStock", label: "PRC Stock Reserved" },
+  // Step 4: blood ready for release, within (or past) the pickup window.
+  { id: "readyForPickup", label: "Ready for Pickup" },
   { id: "fulfilled", label: "Fulfilled" },
   // Also holds cancelled and expired requests, which need no PRC action.
   { id: "closed", label: "Rejected / Archived" },
@@ -55,6 +61,7 @@ export function queueTabOf(request) {
   // A pending cancellation request is PRC's next action, whatever the status.
   if (pendingCancellationOf(request)) return "cancellation";
   if (status === RequestStatus.pending) return "pending";
+  if (status === RequestStatus.readyForPickup) return "readyForPickup";
   if (isRequestOpen(status)) return hasPrcStock(request) ? "prcStock" : "approved";
   if (status === RequestStatus.fulfilled) return "fulfilled";
   return "closed";
@@ -95,7 +102,34 @@ export function urgencyOf(request, now = new Date()) {
 
 /** Urgency matters only while PRC still has something to do. */
 export const showsUrgency = (request) =>
-  ["pending", "cancellation", "approved", "prcStock"].includes(queueTabOf(request));
+  ["pending", "cancellation", "approved", "prcStock", "readyForPickup"].includes(queueTabOf(request));
+
+const MAX_REQUEST_AGE_MS = 7 * 86_400_000; // blood_connect_backend jobs/request_expiration.py
+
+/**
+ * Step 4 decision 3: the backend's expiration job never expires a request
+ * with committed blood (confirmed donors, PRC reservation, Ready for Pickup,
+ * released or allocated units). When such a request is past its needed-by
+ * date (or 7 days old), PRC reviews it instead: this flags it. Matched
+ * requests were never expired automatically, so they are flagged too.
+ */
+export function needsExpiryReview(request, now = new Date()) {
+  if (isRequestArchived(request) || !isRequestOpen(request?.status)) return false;
+  const due = neededByOf(request);
+  const created = toDate(request?.createdAt);
+  const overdue =
+    (due && phDay(due) < phDay(now)) || (created && now.getTime() - created.getTime() >= MAX_REQUEST_AGE_MS);
+  if (!overdue) return false;
+  const collections = Object.values(request?.donorCollections || {});
+  return (
+    norm(request?.status) === RequestStatus.matched ||
+    norm(request?.status) === RequestStatus.readyForPickup ||
+    (Array.isArray(request?.matchedDonorCodes) && request.matchedDonorCodes.length > 0) ||
+    reservedUnitsOf(request) > 0 ||
+    releasedUnitsOf(request) > 0 ||
+    collections.some((c) => Number.isInteger(c?.allocatedUnits) && c.allocatedUnits > 0)
+  );
+}
 
 export const requirementLabel = (request) => {
   const units = unitsNeededOf(request);
@@ -117,7 +151,7 @@ export function matchesSearch(request, text, requesterName = "") {
     .some((value) => norm(value).includes(wanted));
 }
 
-const ACTIVE_TABS = ["pending", "cancellation", "approved", "prcStock"];
+const ACTIVE_TABS = ["pending", "cancellation", "approved", "prcStock", "readyForPickup"];
 
 /** Requests PRC still acts on first, most urgent first; the rest newest first. */
 export function sortRequests(requests) {
@@ -138,7 +172,10 @@ const phMonth = (date) => {
 
 /** The four KPI cards, from the live request list. */
 export function requestKpis(requests, now = new Date()) {
-  const kpis = { pending: 0, cancellation: 0, critical: 0, criticalPending: 0, approved: 0, matched: 0, prcStock: 0, fulfilledThisMonth: 0 };
+  const kpis = {
+    pending: 0, cancellation: 0, critical: 0, criticalPending: 0, approved: 0, matched: 0, prcStock: 0,
+    readyForPickup: 0, pickupOverdue: 0, partialThisMonth: 0, noneReleasedThisMonth: 0, fulfilledThisMonth: 0,
+  };
   const month = phMonth(now);
   for (const request of requests) {
     const tab = queueTabOf(request);
@@ -149,13 +186,24 @@ export function requestKpis(requests, now = new Date()) {
       if (norm(request.status) === RequestStatus.matched) kpis.matched += 1;
       if (tab === "prcStock") kpis.prcStock += 1;
     }
+    if (tab === "readyForPickup") {
+      kpis.readyForPickup += 1;
+      if (isPickupOverdue(request, now.getTime())) kpis.pickupOverdue += 1;
+    }
     if (ACTIVE_TABS.includes(tab) && urgencyOf(request, now).level === "critical") {
       kpis.critical += 1;
       if (tab === "pending") kpis.criticalPending += 1;
     }
     if (tab === "fulfilled" || (isRequestArchived(request) && norm(request.status) === RequestStatus.fulfilled)) {
       const at = toDate(request.fulfilledAt ?? request.updatedAt);
-      if (at && phMonth(at) === month) kpis.fulfilledThisMonth += 1;
+      if (at && phMonth(at) === month) {
+        kpis.fulfilledThisMonth += 1;
+        const released = releasedUnitsOf(request);
+        if (request.fulfillment && released < unitsNeededOf(request)) {
+          if (released > 0) kpis.partialThisMonth += 1;
+          else kpis.noneReleasedThisMonth += 1;
+        }
+      }
     }
   }
   return kpis;
@@ -190,7 +238,7 @@ const csvCell = (value) => {
 export function requestsCsv(rows) {
   const header = [
     "Request ID", "Patient", "Requester", "Blood type", "Units", "Component", "Hospital",
-    "Municipality", "Needed by", "Urgency", "Status", "Archived", "PRC reserved units", "Submitted",
+    "Municipality", "Needed by", "Urgency", "Status", "Archived", "PRC reserved units", "Units released", "Submitted",
   ];
   const lines = rows.map(({ request, requesterName, municipality }) => {
     const urgency = showsUrgency(request) ? urgencyOf(request).label : "";
@@ -199,8 +247,9 @@ export function requestsCsv(rows) {
     return [
       request.id, request.patientName, requesterName, request.bloodType, unitsNeededOf(request),
       request.component || "Whole Blood", request.hospitalName || request.hospital, municipality,
-      due ? due.toISOString().slice(0, 10) : "", urgency, requestStatusLabel(request.status),
+      due ? due.toISOString().slice(0, 10) : "", urgency, requestStateLabel(request),
       isRequestArchived(request) ? "yes" : "", reservedUnitsOf(request) || "",
+      request.fulfillment ? releasedUnitsOf(request) : "",
       created ? created.toISOString() : "",
     ].map(csvCell).join(",");
   });

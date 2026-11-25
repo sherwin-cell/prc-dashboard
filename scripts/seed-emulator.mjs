@@ -334,6 +334,51 @@ async function main() {
     })
   );
 
+  // 10-11. Step 4: blood ready for pickup past its 12-hour window, and a
+  // request PRC completed with fewer units released than requested. Each
+  // history (fulfillmentLog) replays to exactly the stored counts.
+  const entry = (id, type, at, extra = {}) => ({
+    id, type, at, by: adminUid, fromStock: 0, donorUnits: [], collections: [], ...extra,
+  });
+  const readyAt = daysAgo(0, 14);
+  const overdue = requestDoc("demo-requester", {
+    status: "ready_for_pickup",
+    bloodType: "O-",
+    unitsRequired: 2,
+    reviewedAt: daysAgo(2),
+    reviewedBy: adminUid,
+    prcStock: { ...stockNotice, reservedUnits: 1, noticeCount: 1, chatMessageSent: false },
+    prcStockNotices: [{ ...stockNotice, reservedUnits: 1 }],
+    pickup: { fromStock: 1, instructions: PICKUP, windowHours: 12, readyAt, readyBy: adminUid },
+    fulfillment: { releasedFromStock: 0, releasedFromDonors: 0 },
+    fulfillmentRevision: 1,
+    fulfillmentLog: [entry("seed-ready-1", "ready", readyAt, { fromStock: 1, instructions: PICKUP })],
+  });
+  await setDoc("blood_requests/demo-ready-overdue", overdue);
+  await setDoc("request_summaries/demo-ready-overdue", { ...summaryOf("demo-ready-overdue", overdue, 1), acceptingOffers: true });
+
+  const partial = requestDoc("demo-requester", {
+    status: "fulfilled",
+    bloodType: "A-",
+    unitsRequired: 3,
+    createdAt: daysAgo(5),
+    reviewedAt: daysAgo(5),
+    reviewedBy: adminUid,
+    prcStock: { ...stockNotice, reservedUnits: 0, noticeCount: 1, chatMessageSent: false },
+    prcStockNotices: [{ ...stockNotice, reservedUnits: 2 }],
+    fulfillment: { releasedFromStock: 2, releasedFromDonors: 0 },
+    fulfillmentRevision: 3,
+    fulfillmentLog: [
+      entry("seed-p-ready", "ready", daysAgo(3), { fromStock: 2, instructions: PICKUP }),
+      entry("seed-p-released", "released", daysAgo(3, -2), { fromStock: 2, completes: false }),
+      entry("seed-p-closed", "cleared_on_completion", daysAgo(2), { fromReadyStock: 0 }),
+    ],
+    fulfilledAt: daysAgo(2),
+    fulfilledBy: adminUid,
+  });
+  await setDoc("blood_requests/demo-partial", partial);
+  await setDoc("request_summaries/demo-partial", { ...summaryOf("demo-partial", partial, 0), acceptingOffers: false });
+
   console.log("Done. Sign in to `npm run dev:emulator` with:");
   console.log(`  email:    ${ADMIN_EMAIL}`);
   console.log(`  password: ${ADMIN_PASSWORD}`);

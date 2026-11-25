@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { LuPackageCheck, LuX } from "react-icons/lu";
 import { RequestStatus, unitsNeededOf } from "../../constants/statuses";
+import { quantities, reservationLimits } from "../../services/firestore/fulfillment";
 import { notifyPrcStock } from "../../services/prcStockService";
 
 const DEFAULT_INSTRUCTIONS =
@@ -20,7 +21,14 @@ const chatTextFor = (request, units, instructions) =>
 export default function PrcStockModal({ request, adminUser, onClose, onDone }) {
   const needed = unitsNeededOf(request);
   const previous = request.prcStock || {};
-  const [units, setUnits] = useState(Number(previous.reservedUnits) || needed);
+  // Step 4: the notice replaces the reservation, so released units and donor
+  // units allocated to this request leave less to reserve, and stock already
+  // marked ready cannot be taken back here (same limits as the backend).
+  const limits = reservationLimits(request);
+  const q = quantities(request);
+  const [units, setUnits] = useState(
+    Math.min(limits.max, Math.max(limits.min, Number(previous.reservedUnits) || limits.max))
+  );
   const [instructions, setInstructions] = useState(previous.pickupInstructions || DEFAULT_INSTRUCTIONS);
   const [sendChat, setSendChat] = useState(true);
   // null = follow the units and instructions; a string once PRC edits it.
@@ -31,7 +39,7 @@ export default function PrcStockModal({ request, adminUser, onClose, onDone }) {
   const chatText = chatEdit ?? chatTextFor(request, units, instructions.trim());
   const pending = (request.status || RequestStatus.pending) === RequestStatus.pending;
   const remaining = needed - units;
-  const unitsValid = Number.isInteger(units) && units >= 1 && units <= needed;
+  const unitsValid = limits.max > 0 && Number.isInteger(units) && units >= limits.min && units <= limits.max;
   const instructionsValid = instructions.trim().length >= 10;
 
   const submit = async (event) => {
@@ -79,18 +87,31 @@ export default function PrcStockModal({ request, adminUser, onClose, onDone }) {
           </p>
         )}
 
+        {(q.released > 0 || q.allocatedTotal > 0 || q.readyStock > 0) && (
+          <p className="rounded-xl border border-gray-200 bg-gray-50 p-3 text-xs text-gray-700" data-testid="reservation-limits">
+            {q.released > 0 && `${q.released} unit(s) already released (${q.Rs} from stock). `}
+            {q.allocatedTotal > 0 && `${q.allocatedTotal} donor unit(s) allocated to this request. `}
+            {q.readyStock > 0 && `${q.readyStock} reserved unit(s) are ready for pickup and stay reserved. `}
+            {limits.max > 0 ? `You can reserve ${limits.min} to ${limits.max} unit(s).` : "Nothing is left to reserve."}
+          </p>
+        )}
+
         <label className="block text-xs font-semibold text-gray-700">
           Reserved units
           <input
             type="number"
-            min={1}
-            max={needed}
+            min={limits.min}
+            max={limits.max}
             value={Number.isNaN(units) ? "" : units}
             onChange={(e) => setUnits(e.target.valueAsNumber)}
             className="mt-1 w-28 rounded-xl border border-gray-300 p-2 text-sm font-normal text-gray-900 focus:border-violet-500 focus:outline-none"
           />
           <span className="ml-2 font-normal text-gray-500">of {needed}</span>
-          {!unitsValid && <span className="mt-1 block font-normal text-rose-700">Enter 1 to {needed}.</span>}
+          {!unitsValid && (
+            <span className="mt-1 block font-normal text-rose-700">
+              {limits.max > 0 ? `Enter ${limits.min} to ${limits.max}.` : "Every unit is already released or allocated from donors."}
+            </span>
+          )}
         </label>
 
         <label className="block text-xs font-semibold text-gray-700">

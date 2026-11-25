@@ -19,13 +19,11 @@ import {
   OfferStatus,
   RequestStatus,
   canArchiveRequest,
-  countsTowardMatch,
   isOfferConfirmed,
   isOfferPending,
   isRequestCancellable,
   isRequestOpen,
   offerStatusLabel,
-  outstandingUnitsOf,
   pendingCancellationOf,
   requestStatusLabel,
   reservedUnitsOf,
@@ -38,6 +36,8 @@ import {
   todayPhilippines,
   validateDonationDate,
 } from './donationInterval';
+import { LogType, acceptingOffersFor, quantities } from './fulfillment';
+import { clearingWrites } from './fulfillmentService';
 
 /**
  * Subscribe to one blood request so the detail page reflects changes made
@@ -71,7 +71,7 @@ export function subscribeToRequestOffers(requestId, callback, onError) {
  * backend tells those donors "Offer not selected"; confirmed offers are left
  * so PRC can still record their donations.
  */
-export async function markRequestFulfilled(requestId, adminUser) {
+export async function markRequestFulfilled(requestId, adminUser, { returnStock = false, expectedRevision } = {}) {
   try {
     const requestRef = doc(db, 'blood_requests', requestId);
     const summaryRef = doc(db, 'request_summaries', requestId);
@@ -95,8 +95,28 @@ export async function markRequestFulfilled(requestId, adminUser) {
           `This request is "${requestStatusLabel(status)}" and can no longer be marked fulfilled.`
         );
       }
+      // The confirmation showed released/remaining counts: refuse if they changed.
+      if (
+        expectedRevision !== undefined &&
+        (Number(requestSnap.data().fulfillmentRevision) || 0) !== (Number(expectedRevision) || 0)
+      ) {
+        throw new Error('The fulfillment records changed since you opened this. Review the latest numbers and try again.');
+      }
+
+      // Step 4 (closing short is allowed): units still ready go back to
+      // not-ready, allocated-unreleased donor units go back to PRC, and, if
+      // PRC chose so, reserved PRC stock is returned. Always one
+      // cleared_on_completion log entry, so the request records how many
+      // units were released when it was completed (the app and portal then
+      // show "Completed — Partially Fulfilled" when fewer than requested);
+      // released units are kept.
+      const clearing = clearingWrites(requestSnap.data(), [], LogType.clearedOnCompletion, adminUser, {
+        returnStock,
+        always: true,
+      });
 
       tx.update(requestRef, {
+        ...(clearing || {}),
         status: RequestStatus.fulfilled,
         fulfilledAt: serverTimestamp(),
         fulfilledBy: adminUser?.uid || 'admin',
@@ -104,7 +124,7 @@ export async function markRequestFulfilled(requestId, adminUser) {
       });
 
       if (summarySnap.exists()) {
-        tx.update(summaryRef, { status: RequestStatus.fulfilled, updatedAt: serverTimestamp() });
+        tx.update(summaryRef, { status: RequestStatus.fulfilled, acceptingOffers: false, updatedAt: serverTimestamp() });
       }
 
       declined = 0;
@@ -224,8 +244,19 @@ export async function approveCancellation(requestId, adminUser, note = "") {
       }
       reservedUnits = reservedUnitsOf(request);
 
+      // Step 4: ready units go back to not-ready and allocated-but-unreleased
+      // donor units go back to PRC (one cleared_by_cancellation log entry);
+      // released units and assessments are kept.
+      const clearing = clearingWrites(
+        request,
+        offerSnaps.filter((s) => s.exists()).map((s) => ({ id: s.id, ...s.data() })),
+        LogType.clearedByCancellation,
+        adminUser
+      );
+
       const uid = adminUser.uid;
       tx.update(requestRef, {
+        ...(clearing || {}),
         status: RequestStatus.cancelled,
         cancelledAt: serverTimestamp(),
         cancelledBy: uid,
@@ -241,7 +272,7 @@ export async function approveCancellation(requestId, adminUser, note = "") {
         updatedAt: serverTimestamp(),
       });
       if (summarySnap.exists()) {
-        tx.update(summaryRef, { status: RequestStatus.cancelled, updatedAt: serverTimestamp() });
+        tx.update(summaryRef, { status: RequestStatus.cancelled, acceptingOffers: false, updatedAt: serverTimestamp() });
       }
 
       closed.pending = 0;
@@ -654,25 +685,41 @@ export async function reconcileMatchedStatus(requestId, adminUser) {
   try {
     const requestRef = doc(db, 'blood_requests', requestId);
     const summaryRef = doc(db, 'request_summaries', requestId);
-    const offers = await getDocs(collection(db, 'blood_requests', requestId, 'offers'));
-    const covered = offers.docs.filter((o) => countsTowardMatch(o.data().status)).length;
+    const offerRefs = (await getDocs(collection(db, 'blood_requests', requestId, 'offers'))).docs.map((d) => d.ref);
 
     let result = { status: null, changed: false };
+    let covered = 0;
     await runTransaction(db, async (tx) => {
-      const requestSnap = await tx.get(requestRef);
-      const summarySnap = await tx.get(summaryRef);
+      const [requestSnap, summarySnap, ...offerSnaps] = await Promise.all([
+        tx.get(requestRef),
+        tx.get(summaryRef),
+        ...offerRefs.map((ref) => tx.get(ref)),
+      ]);
       if (!requestSnap.exists()) throw new Error('Blood request no longer exists.');
 
       const request = requestSnap.data();
+      const offers = offerSnaps.filter((s) => s.exists()).map((s) => ({ id: s.id, ...s.data() }));
+      // Step 4 accounting: donor coverage = confirmed + collected-not-assessed
+      // (1 expected each) + allocated-not-released units.
+      const q = quantities(request, offers);
+      covered = q.coverage;
       const status = String(request.status || '').trim().toLowerCase();
-      const next = nextMatchStatus(status, covered, outstandingUnitsOf(request));
+      const next = nextMatchStatus(status, q.coverage, q.outstanding);
       result = { status: next || status, changed: Boolean(next) };
-      if (!next) return;
+      const finalStatus = next || status;
 
-      const stamp = next === RequestStatus.matched ? 'matchedAt' : 'reopenedAt';
-      tx.update(requestRef, { status: next, [stamp]: serverTimestamp(), updatedAt: serverTimestamp() });
+      if (next) {
+        const stamp = next === RequestStatus.matched ? 'matchedAt' : 'reopenedAt';
+        tx.update(requestRef, { status: next, [stamp]: serverTimestamp(), updatedAt: serverTimestamp() });
+      }
+      // Keep the donor-facing summary in step even when the status stays.
       if (summarySnap.exists()) {
-        tx.update(summaryRef, { status: next, updatedAt: serverTimestamp() });
+        tx.update(summaryRef, {
+          ...(next ? { status: next } : {}),
+          outstandingUnits: q.outstanding,
+          acceptingOffers: acceptingOffersFor(finalStatus, q),
+          updatedAt: serverTimestamp(),
+        });
       }
     });
 

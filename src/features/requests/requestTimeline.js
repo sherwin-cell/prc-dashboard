@@ -6,6 +6,58 @@ import { prcStockNoticesOf, toDate } from "./requestQueue";
 
 const norm = (value) => String(value ?? "").trim().toLowerCase();
 
+const units = (n) => `${n} unit${n === 1 ? "" : "s"}`;
+
+/** Title, tone and detail for one fulfillmentLog entry (Step 4). */
+export function fulfillmentEventText(entry) {
+  const stock = Number(entry?.fromStock) || 0;
+  const donors = (entry?.donorUnits || []).reduce((sum, d) => sum + (Number(d.units) || 0), 0);
+  const parts = [stock && `${units(stock)} from PRC stock`, donors && `${units(donors)} from donors`].filter(Boolean);
+  const what = parts.join(" + ") || "units";
+  const reason = entry?.reason ? `Reason: ${entry.reason}` : "";
+  const after = entry?.collections?.[0]?.after;
+  switch (entry?.type) {
+    case "assessed":
+      return {
+        tone: "blue",
+        title: "Donor collection assessed",
+        detail: after ? `${after.usableUnits} usable, ${after.unusableUnits} unusable, ${after.allocatedUnits} allocated to this request` : "",
+      };
+    case "allocated":
+      return { tone: "blue", title: "Donor units allocated to this request", detail: after ? `${after.allocatedUnits} allocated now` : "" };
+    case "deallocated":
+      return { tone: "amber", title: "Donor units returned to PRC", detail: reason };
+    case "ready":
+      return { tone: "emerald", title: `Ready for pickup: ${what}`, detail: entry.instructions || "" };
+    case "unready":
+      return { tone: "amber", title: `No longer ready: ${what}`, detail: "" };
+    case "released":
+      return {
+        tone: "emerald",
+        title: `Released to the requester: ${what}`,
+        detail: [entry.note, entry.completes ? "All requested units released." : ""].filter(Boolean).join(" "),
+      };
+    case "marked_unusable":
+      return { tone: "rose", title: `${units(Number(entry.units) || 0)} marked unusable (${entry.from || "unallocated"})`, detail: reason };
+    case "reassessed":
+      return { tone: "amber", title: "Donor collection reassessed", detail: [after && `${after.usableUnits} usable now`, reason].filter(Boolean).join(". ") };
+    case "returned_to_stock":
+      return { tone: "amber", title: `${units(stock)} returned to PRC stock`, detail: reason };
+    case "extended":
+      return { tone: "amber", title: "Pickup time extended by 12 hours", detail: reason };
+    case "cleared_by_cancellation":
+      return { tone: "gray", title: "Readiness and allocations cleared (cancellation approved)", detail: "Released units are kept." };
+    case "cleared_on_completion":
+      return {
+        tone: "gray",
+        title: "Readiness and allocations cleared (request completed)",
+        detail: entry.stockReturned ? `${units(entry.stockReturned)} of reserved PRC stock returned.` : "Released units are kept.",
+      };
+    default:
+      return { tone: "gray", title: `Fulfillment record: ${entry?.type || "update"}`, detail: "" };
+  }
+}
+
 /** [{ key, at: Date, tone, title, detail, actorId }] oldest first. */
 export function requestTimeline(request) {
   const events = [];
@@ -40,6 +92,13 @@ export function requestTimeline(request) {
       notice.pickupInstructions || "",
       notice.notifiedBy
     );
+  });
+
+  // Step 4 fulfillment history: one entry per PRC action, never edited.
+  const log = Array.isArray(request.fulfillmentLog) ? request.fulfillmentLog : [];
+  log.forEach((entry, index) => {
+    const { title, tone, detail } = fulfillmentEventText(entry);
+    add(`ful-${entry.id || index}`, entry.at, tone, title, detail, entry.by);
   });
 
   add("matched", request.matchedAt, "emerald", "All units matched with confirmed donors");

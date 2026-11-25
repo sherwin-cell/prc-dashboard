@@ -14,6 +14,9 @@ export const RequestStatus = {
   approved: "approved",
   active: "active", // legacy alias of approved
   matched: "matched",
+  // PRC confirmed blood is ready for release; the requester follows PRC's
+  // pickup arrangements within the pickup window (Step 4).
+  readyForPickup: "ready_for_pickup",
   fulfilled: "fulfilled",
   cancelled: "cancelled", // withdrawn by the requester
   rejected: "rejected",
@@ -24,7 +27,12 @@ export const RequestStatus = {
   archived: "archived",
 };
 
-const REQUEST_OPEN = [RequestStatus.approved, RequestStatus.active, RequestStatus.matched];
+const REQUEST_OPEN = [
+  RequestStatus.approved,
+  RequestStatus.active,
+  RequestStatus.matched,
+  RequestStatus.readyForPickup,
+];
 const REQUEST_CLOSED = [
   RequestStatus.fulfilled,
   RequestStatus.cancelled,
@@ -66,6 +74,8 @@ export const requestStatusLabel = (status) => {
       return "Open to donors";
     case RequestStatus.matched:
       return "Donor matched";
+    case RequestStatus.readyForPickup:
+      return "Ready for pickup";
     case RequestStatus.fulfilled:
       return "Fulfilled";
     case RequestStatus.cancelled:
@@ -81,8 +91,40 @@ export const requestStatusLabel = (status) => {
   }
 };
 
+/**
+ * Label for a request, not just a status: a fulfilled request with fewer
+ * units released than requested reads "Completed — Partially Fulfilled"
+ * (some units released) or "Closed — No Units Released" (none released)
+ * (Step 4). Requests closed before Step 4 have no fulfillment record and
+ * keep "Fulfilled".
+ */
+export const PARTIALLY_FULFILLED_LABEL = "Completed — Partially Fulfilled";
+export const NO_UNITS_RELEASED_LABEL = "Closed — No Units Released";
+
+export const requestStateLabel = (request) => {
+  const status = norm(request?.status);
+  const released = releasedUnitsOf(request);
+  const needed = unitsNeededOf(request);
+  if (status === RequestStatus.fulfilled && request?.fulfillment && released < needed) {
+    return released > 0 ? PARTIALLY_FULFILLED_LABEL : NO_UNITS_RELEASED_LABEL;
+  }
+  // Released units stay on the record when PRC approves a cancellation.
+  if ((status === RequestStatus.cancelled || status === RequestStatus.expired) && released > 0) {
+    return `${requestStatusLabel(status)} — ${released} of ${needed} released`;
+  }
+  return requestStatusLabel(request?.status);
+};
+
+/** Released units as "2 of 3", or "" when nothing was released (Step 4). */
+export const releasedProgressOf = (request) => {
+  const released = releasedUnitsOf(request);
+  return released > 0 ? `${released} of ${unitsNeededOf(request)} released` : "";
+};
+
 export const requestStatusClasses = (status) => {
   switch (norm(status)) {
+    case RequestStatus.readyForPickup:
+      return "bg-teal-100 text-teal-800";
     case RequestStatus.approved:
     case RequestStatus.active:
     case RequestStatus.matched:
@@ -125,7 +167,7 @@ export const isOfferPending = (status) => norm(status || OfferStatus.pending) ==
 export const countsTowardMatch = (status) =>
   isOfferConfirmed(status) || norm(status) === OfferStatus.donated;
 
-/** Units the request needs; each confirmed donor covers one unit. */
+/** Units the request needs. */
 export const unitsNeededOf = (request) =>
   Math.max(1, Number(request?.unitsRequired ?? request?.unitsNeeded ?? 1) || 1);
 
@@ -139,7 +181,20 @@ export const reservedUnitsOf = (request) =>
  * blood_connect_backend (prc_stock/model.py).
  */
 export const outstandingUnitsOf = (request) =>
-  Math.max(0, unitsNeededOf(request) - reservedUnitsOf(request));
+  // Step 4: units already released to the requester (from stock AND from
+  // donors) are no longer outstanding: N - S - Rs - Rd.
+  Math.max(0, unitsNeededOf(request) - reservedUnitsOf(request) - releasedUnitsOf(request));
+
+/**
+ * Units released to the requester (Step 4): fulfillment.releasedFromStock +
+ * releasedFromDonors, whole numbers only (anything else counts as 0), the
+ * same as fulfillment.js, the backend and firestore.rules releasedUnits().
+ */
+export function releasedUnitsOf(request) {
+  const f = request?.fulfillment;
+  const n = (v) => (Number.isInteger(v) && v > 0 ? v : 0);
+  return n(f?.releasedFromStock) + n(f?.releasedFromDonors);
+}
 
 // ---------------------------------------------------------------------------
 // Cancellation (X2)
@@ -151,6 +206,7 @@ const REQUEST_CANCELLABLE = [
   RequestStatus.approved,
   RequestStatus.active,
   RequestStatus.matched,
+  RequestStatus.readyForPickup,
 ];
 export const isRequestCancellable = (status) => REQUEST_CANCELLABLE.includes(norm(status));
 
@@ -171,6 +227,7 @@ export const CancellationReviewReason = {
   confirmedDonor: "confirmed_donor",
   prcStock: "prc_stock",
   readyForPickup: "ready_for_pickup",
+  unitsReleased: "units_released",
 };
 
 export const cancellationReviewLabel = (reason) =>
@@ -178,6 +235,7 @@ export const cancellationReviewLabel = (reason) =>
     [CancellationReviewReason.confirmedDonor]: "A donor has been confirmed by PRC",
     [CancellationReviewReason.prcStock]: "PRC has reserved blood from its stock",
     [CancellationReviewReason.readyForPickup]: "Blood is ready for pickup",
+    [CancellationReviewReason.unitsReleased]: "Blood has already been released for this request",
   })[reason] || reason;
 
 /**
@@ -196,7 +254,8 @@ export function cancellationReviewReasons(request) {
   }
   const reserved = request?.prcStock?.reservedUnits;
   if (typeof reserved === "number" && reserved > 0) reasons.push(CancellationReviewReason.prcStock);
-  if (status === "ready_for_pickup") reasons.push(CancellationReviewReason.readyForPickup);
+  if (status === RequestStatus.readyForPickup) reasons.push(CancellationReviewReason.readyForPickup);
+  if (releasedUnitsOf(request) > 0) reasons.push(CancellationReviewReason.unitsReleased);
   return reasons;
 }
 

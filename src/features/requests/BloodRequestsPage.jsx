@@ -1,7 +1,15 @@
 import { LuChevronRight, LuInbox, LuPackageCheck } from "react-icons/lu";
-import { isRequestArchived, requestStatusClasses, requestStatusLabel, unitsNeededOf } from "../../constants/statuses";
+import {
+  isRequestArchived,
+  releasedUnitsOf,
+  requestStateLabel,
+  requestStatusClasses,
+  unitsNeededOf,
+} from "../../constants/statuses";
+import { isPickupOverdue } from "../../services/firestore/fulfillment";
 import {
   BLOOD_TYPES,
+  needsExpiryReview,
   QUEUE_TABS,
   SORSOGON_MUNICIPALITIES,
   URGENCY,
@@ -108,6 +116,9 @@ const BloodRequestsPage = ({ rows, counts, filters, onFilter, selectedId, onSele
               const selected = request.id === selectedId;
               const urgency = showsUrgency(request) ? urgencyOf(request) : null;
               const reserved = reservedUnitsOf(request);
+              const released = releasedUnitsOf(request);
+              const overdue = isPickupOverdue(request);
+              const review = needsExpiryReview(request);
               const ageSex = [request.patientAge && `${request.patientAge}y`, request.patientSex].filter(Boolean).join(" ");
               return (
                 <tr
@@ -135,6 +146,11 @@ const BloodRequestsPage = ({ rows, counts, filters, onFilter, selectedId, onSele
                         <LuPackageCheck size={11} />{reserved}
                       </span>
                     )}
+                    {released > 0 && (
+                      <span className="block text-[10px] font-bold text-emerald-700" title="Units released to the requester">
+                        {released}/{unitsNeededOf(request)} released
+                      </span>
+                    )}
                   </td>
                   {!compact && (
                     <td className="px-3 py-3">
@@ -156,8 +172,21 @@ const BloodRequestsPage = ({ rows, counts, filters, onFilter, selectedId, onSele
                   </td>
                   <td className="px-3 py-3">
                     <span className={`whitespace-nowrap rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${requestStatusClasses(request.status)}`}>
-                      {requestStatusLabel(request.status)}
+                      {requestStateLabel(request)}
                     </span>
+                    {overdue && (
+                      <span className="ml-1 whitespace-nowrap rounded-full bg-rose-100 px-2 py-0.5 text-[10px] font-bold uppercase text-rose-800">
+                        Pickup overdue
+                      </span>
+                    )}
+                    {review && !overdue && (
+                      <span
+                        className="ml-1 whitespace-nowrap rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold uppercase text-amber-800"
+                        title="Past its needed-by date with blood committed: not expired automatically"
+                      >
+                        PRC review
+                      </span>
+                    )}
                     {isRequestArchived(request) && (
                       <span className="ml-1 rounded-full bg-gray-200 px-2 py-0.5 text-[10px] font-bold uppercase text-gray-600">Archived</span>
                     )}

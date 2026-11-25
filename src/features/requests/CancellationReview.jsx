@@ -7,6 +7,7 @@ import {
   cancellationReviewReasons,
   isOfferConfirmed,
   pendingCancellationOf,
+  releasedUnitsOf,
   reservedUnitsOf,
 } from "../../constants/statuses";
 import {
@@ -124,6 +125,14 @@ export default function CancellationReview({ request, onDone }) {
                   Donated offers and their records stay as they are.
                 </li>
                 <li>Tell the requester PRC approved the cancellation.</li>
+                {(request.pickup || Object.keys(request.donorCollections || {}).length > 0) && (
+                  <li>
+                    Mark units ready for pickup as no longer ready and return allocated, unreleased donor units to PRC.
+                  </li>
+                )}
+                {releasedUnitsOf(request) > 0 && (
+                  <li>Keep the record of the {releasedUnitsOf(request)} unit(s) already released to the requester.</li>
+                )}
               </ul>
               {reserved > 0 && (
                 <p className="mt-2 flex items-center gap-1.5 rounded-lg bg-violet-50 p-2 text-violet-900">

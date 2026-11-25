@@ -1,4 +1,4 @@
-import { LuCircleCheck, LuClock, LuHandHeart, LuSiren } from "react-icons/lu";
+import { LuCircleCheck, LuClock, LuHandHeart, LuPackageOpen, LuSiren } from "react-icons/lu";
 
 const Card = ({ label, value, note, icon, iconClasses, onClick }) => (
   <button
@@ -15,11 +15,11 @@ const Card = ({ label, value, note, icon, iconClasses, onClick }) => (
   </button>
 );
 
-/** The four summary cards above the request table (from live Firestore data). */
+/** The summary cards above the request table (from live Firestore data). */
 export default function RequestKpis({ kpis, loading, onPick }) {
   const show = (n) => (loading ? "—" : n);
   return (
-    <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+    <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-5">
       <Card
         label="Pending review"
         value={show(kpis.pending)}
@@ -64,9 +64,32 @@ export default function RequestKpis({ kpis, loading, onPick }) {
         onClick={() => onPick({ tab: "approved" })}
       />
       <Card
+        label="Ready for pickup"
+        value={show(kpis.readyForPickup)}
+        note={
+          loading
+            ? ""
+            : kpis.pickupOverdue
+              ? `${kpis.pickupOverdue} past the pickup deadline: review`
+              : "Within the 12-hour pickup window"
+        }
+        icon={<LuPackageOpen size={20} />}
+        iconClasses={!loading && kpis.pickupOverdue ? "bg-rose-100 text-rose-700" : "bg-teal-100 text-teal-700"}
+        onClick={() => onPick({ tab: "readyForPickup" })}
+      />
+      <Card
         label="Fulfilled this month"
         value={show(kpis.fulfilledThisMonth)}
-        note="Blood released to the patient"
+        note={
+          !loading && (kpis.partialThisMonth || kpis.noneReleasedThisMonth)
+            ? [
+                kpis.partialThisMonth && `${kpis.partialThisMonth} partially fulfilled`,
+                kpis.noneReleasedThisMonth && `${kpis.noneReleasedThisMonth} closed with no units released`,
+              ]
+                .filter(Boolean)
+                .join(" · ")
+            : "Blood released to the patient"
+        }
         icon={<LuCircleCheck size={20} />}
         iconClasses="bg-emerald-100 text-emerald-700"
         onClick={() => onPick({ tab: "fulfilled" })}

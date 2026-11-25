@@ -21,6 +21,17 @@ export function createFakeFirestore() {
     if (!docs.has(path)) throw new Error(`No document to update: ${path}`);
     const next = { ...docs.get(path) };
     for (const [key, value] of Object.entries(fields)) {
+      if (key.includes(".")) {
+        // Dotted field path ("prcStock.reservedUnits"): set the nested value.
+        const parts = key.split(".");
+        let target = next;
+        for (const part of parts.slice(0, -1)) {
+          target[part] = { ...(target[part] || {}) };
+          target = target[part];
+        }
+        target[parts.at(-1)] = value;
+        continue;
+      }
       if (value && value.__arrayUnion) {
         const current = Array.isArray(next[key]) ? next[key] : [];
         next[key] = [...current, ...value.__arrayUnion.filter((v) => !current.includes(v))];

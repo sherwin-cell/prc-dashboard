@@ -9,10 +9,10 @@ import {
   subscribeToRequestOffers,
   updateOfferStatus,
 } from "../../services/firestore/requestService";
+import { quantities } from "../../services/firestore/fulfillment";
 import {
   OfferStatus,
   RequestStatus,
-  countsTowardMatch,
   isOfferConfirmed,
   isOfferPending,
   isRequestOpen,
@@ -43,7 +43,10 @@ function offerDonorContact(offer, donor) {
   return text(offer?.donorContact) || "N/A";
 }
 
-const RequestOffersList = ({ requestId, requestStatus, unitsNeeded = 1, reservedUnits = 0 }) => {
+// `request` is the live blood_requests document (with its id).
+const RequestOffersList = ({ request }) => {
+  const requestId = request.id;
+  const requestStatus = request.status;
   const { currentUser } = useAuth();
   const [offers, setOffers] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -112,12 +115,17 @@ const RequestOffersList = ({ requestId, requestStatus, unitsNeeded = 1, reserved
     (a, b) => rank(a.status) - rank(b.status) || millis(b.createdAt) - millis(a.createdAt)
   );
   const activeCount = offers.filter((o) => isOfferPending(o.status) || isOfferConfirmed(o.status)).length;
-  const covered = offers.filter((o) => countsTowardMatch(o.status)).length;
-  // Donors cover only what PRC's reserved stock does not (outstanding units).
-  const reserved = Math.min(Math.max(0, reservedUnits), unitsNeeded);
-  const outstanding = unitsNeeded - reserved;
-  // A confirmed donor withdrew after the request was matched.
-  const matchedButShort = requestStatus === RequestStatus.matched && covered < outstanding;
+  // Step 4 accounting (fulfillment.js): donors cover the outstanding units
+  // (N - reserved stock - released). Coverage = confirmed donors + collected
+  // offers PRC has not assessed (1 expected each) + allocated donor units
+  // not released yet. Unallocated and unusable units count nowhere.
+  const q = quantities(request, offers);
+  const unitsNeeded = q.N;
+  const reserved = q.S;
+  const outstanding = q.outstanding;
+  const covered = q.coverage;
+  // A confirmed donor withdrew (or a collection was unusable) after matching.
+  const matchedButShort = requestStatus === RequestStatus.matched && q.stillNeeded > 0;
 
   return (
     <div className="space-y-3">
@@ -126,14 +134,18 @@ const RequestOffersList = ({ requestId, requestStatus, unitsNeeded = 1, reserved
       </h4>
 
       <p className="text-xs text-gray-600" data-testid="offer-coverage">
-        {outstanding === 0 ? (
+        {outstanding === 0 && q.released > 0 ? (
+          <>
+            Released and reserved PRC units cover all {unitsNeeded} unit{unitsNeeded === 1 ? "" : "s"}; no donors are needed.
+          </>
+        ) : outstanding === 0 ? (
           <>PRC stock covers all {unitsNeeded} unit{unitsNeeded === 1 ? "" : "s"} needed; no donors are needed.</>
         ) : (
           <>
-            Confirmed donors cover <span className="font-bold text-gray-900 tabular-nums">{Math.min(covered, outstanding)}</span> of{" "}
+            Donors cover <span className="font-bold text-gray-900 tabular-nums">{Math.min(covered, outstanding)}</span> of{" "}
             <span className="font-bold text-gray-900 tabular-nums">{outstanding}</span> outstanding unit{outstanding === 1 ? "" : "s"}
-            {reserved > 0
-              ? ` (${unitsNeeded} needed, ${reserved} reserved from PRC stock).`
+            {reserved > 0 || q.released > 0
+              ? ` (${unitsNeeded} needed${reserved > 0 ? `, ${reserved} reserved from PRC stock` : ""}${q.released > 0 ? `, ${q.released} already released` : ""}).`
               : "."}
             {requestOpen && requestStatus !== RequestStatus.matched && covered < outstanding &&
               " The request is marked Donor matched automatically once every outstanding unit is covered."}
@@ -143,7 +155,10 @@ const RequestOffersList = ({ requestId, requestStatus, unitsNeeded = 1, reserved
 
       {matchedButShort && (
         <div role="alert" className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-amber-900 bg-amber-50 border border-amber-200 rounded-lg p-3">
-          <span>A confirmed donor withdrew, so this matched request is short of donors and is hidden from donors in the app.</span>
+          <span>
+            Donors no longer cover every outstanding unit (a confirmed donor withdrew or a collection was not usable), so this
+            matched request is short and hidden from donors in the app.
+          </span>
           <button
             disabled={!!busyId}
             onClick={handleReopen}
