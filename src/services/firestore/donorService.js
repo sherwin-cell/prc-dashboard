@@ -17,6 +17,12 @@ import {
 import { db } from "../../firebase/config";
 import { logAdminAction } from "../auditService";
 import {
+  eligibilityAfterDonation,
+  isValidDate,
+  SETTINGS_PATH,
+  todayPhilippines,
+} from "./donationInterval";
+import {
   canArchiveDonor,
   isDonorLegacyArchived,
 } from "../../constants/statuses";
@@ -70,96 +76,6 @@ function applicationStatusOf(donor) {
     donor.status ||
     "pending"
   ).toLowerCase();
-}
-
-function todayPhilippines() {
-  const parts = new Intl.DateTimeFormat("en-US", {
-    timeZone: "Asia/Manila",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).formatToParts(new Date());
-
-  const get = (type) =>
-    parts.find((part) => part.type === type)?.value;
-
-  return `${get("year")}-${get("month")}-${get("day")}`;
-}
-
-function isValidDate(value) {
-  if (
-    typeof value !== "string" ||
-    !/^\d{4}-\d{2}-\d{2}$/.test(value)
-  ) {
-    return false;
-  }
-
-  const [year, month, day] = value.split("-").map(Number);
-
-  const parsed = new Date(
-    Date.UTC(year, month - 1, day)
-  );
-
-  return (
-    parsed.getUTCFullYear() === year &&
-    parsed.getUTCMonth() === month - 1 &&
-    parsed.getUTCDate() === day
-  );
-}
-
-function addCalendarMonths(dateString, months) {
-  if (!isValidDate(dateString)) {
-    throw new Error("Invalid donation date.");
-  }
-
-  const [year, month, day] = dateString
-    .split("-")
-    .map(Number);
-
-  const targetIndex = year * 12 + month - 1 + months;
-  const targetYear = Math.floor(targetIndex / 12);
-  const targetMonth = targetIndex % 12;
-
-  const lastDay = new Date(
-    Date.UTC(targetYear, targetMonth + 1, 0)
-  ).getUTCDate();
-
-  const targetDate = new Date(
-    Date.UTC(
-      targetYear,
-      targetMonth,
-      Math.min(day, lastDay)
-    )
-  );
-
-  return targetDate.toISOString().slice(0, 10);
-}
-
-// Whole-blood donation interval. Confirm this policy with PRC.
-export const DONATION_INTERVAL_MONTHS = 3;
-
-/**
- * Donor fields to write after a donation on `donationDate` (YYYY-MM-DD).
- *
- * The donor goes on interval and stops being available, the same as after
- * walk-in activation. The mobile app (DonorEligibility), the backend
- * (is_donor_eligible) and firestore.rules (isEligibleDonor) read
- * isAvailableForDonation and nextEligibleDonationDate. PRC marks the donor
- * available again from Active Donors once the interval has passed.
- */
-export function postDonationAvailability(donor, donationDate = todayPhilippines()) {
-  const donationIntervalMonths =
-    Number(donor?.donationIntervalMonths) > 0
-      ? Number(donor.donationIntervalMonths)
-      : DONATION_INTERVAL_MONTHS;
-
-  return {
-    lastDonationDate: donationDate,
-    nextEligibleDonationDate: addCalendarMonths(donationDate, donationIntervalMonths),
-    donationIntervalMonths,
-    donationAvailabilityStatus: "on_interval",
-    isAvailableForDonation: false,
-  };
 }
 
 export { todayPhilippines };
@@ -1073,27 +989,18 @@ export async function activateDonor(
       );
     }
 
-    const donationIntervalMonths = DONATION_INTERVAL_MONTHS;
-
-    const nextEligibleDonationDate = addCalendarMonths(
-      lastDonationDate,
-      donationIntervalMonths
-    );
-
-    // Interval completion is not medical clearance.
-    const donationAvailabilityStatus =
-      today < nextEligibleDonationDate
-        ? "on_interval"
-        : "medical_hold";
-
-    const availabilityData = {
-      lastDonationDate,
-      nextEligibleDonationDate,
-      donationAvailabilityStatus,
-      donationIntervalMonths,
-      // Read by the mobile app, backend matching and firestore.rules.
-      isAvailableForDonation: false,
-    };
+    // Same interval selection as Mark Donated (donationInterval.js): the
+    // donor's PRC override, else the whole-blood default from Settings,
+    // else the 3-month fallback awaiting PRC confirmation.
+    const settingsSnap = await getDoc(doc(db, ...SETTINGS_PATH));
+    const { donorFields: availabilityData, record, nextEligibleDonationDate } =
+      eligibilityAfterDonation({
+        settings: settingsSnap.exists() ? settingsSnap.data() : null,
+        donor,
+        donationDate: lastDonationDate,
+        today,
+      });
+    const { donationAvailabilityStatus } = availabilityData;
 
     const batch = writeBatch(db);
 
@@ -1101,6 +1008,15 @@ export async function activateDonor(
       donorActivationStatus: "active",
       isDonor: true,
       ...availabilityData,
+      // The collection is this donation's record: keep what was applied to
+      // it, so later Settings changes never rewrite history.
+      collection: {
+        ...donor.collection,
+        donationType: record.donationType,
+        intervalAppliedMonths: record.intervalAppliedMonths,
+        intervalSource: record.intervalSource,
+        nextEligibleDonationDate: record.nextEligibleDonationDate,
+      },
       activatedAt: serverTimestamp(),
       activatedBy: adminUser.uid,
       updatedAt: serverTimestamp(),
@@ -1131,7 +1047,8 @@ export async function activateDonor(
       "ACTIVATE_DONOR",
       donorId,
       `Donor activated. Last donation: ${lastDonationDate}. ` +
-      `Next interval date: ${nextEligibleDonationDate}. ` +
+      `Next interval date: ${nextEligibleDonationDate} ` +
+      `(${record.intervalAppliedMonths} months, ${record.intervalSource}). ` +
       `Availability: ${donationAvailabilityStatus}.`
     );
 
@@ -1501,6 +1418,7 @@ const USER_DONOR_FIELDS = [
   "nextEligibleDonationDate",
   "donationAvailabilityStatus",
   "donationIntervalMonths",
+  "donationIntervalSource",
   "isAvailableForDonation",
 ];
 

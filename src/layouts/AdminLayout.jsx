@@ -19,6 +19,7 @@ import {
   LuClipboardCheck,
   LuHeartPulse,
   LuSearch,
+  LuSettings,
   LuUserCheck,
 } from "react-icons/lu";
 import { useBackendStatus } from "../hooks/useBackendStatus";
@@ -225,6 +226,11 @@ const AdminLayout = () => {
                     <span className="ml-auto rounded bg-amber-400/15 px-1.5 py-0.5 text-[9px] font-bold uppercase text-amber-300">Soon</span>
                   </>
                 )}
+              </NavLink>
+
+              <NavLink to="/settings" title="Settings" className={({ isActive }) => linkClasses(isActive, collapsed)}>
+                <LuSettings size={18} className="shrink-0" />
+                {!collapsed && <span className="truncate">Settings</span>}
               </NavLink>
             </div>
           </nav>

@@ -161,8 +161,12 @@ async function main() {
       fullName,
       bloodType,
       donorStatus: "approved",
+      applicationStatus: "approved",
       isDonor: true,
+      donorActivationStatus: "active",
+      activatedAt: daysAgo(60),
       isAvailableForDonation: true,
+      donationAvailabilityStatus: "available",
       nextEligibleDonationDate: ymd(daysAgo(1)),
       createdAt: daysAgo(60),
       ...extra,
@@ -175,6 +179,23 @@ async function main() {
     donorStatus: "pending",
     isDonor: false,
     createdAt: daysAgo(1),
+  });
+  // Walk-in donor with screening and collection done: ready for activation.
+  // No settings/donation is seeded, so the 3-month fallback (awaiting PRC
+  // confirmation) shows until an admin saves the interval in Settings.
+  await setDoc("donors/demo-walkin", {
+    userId: "demo-walkin",
+    fullName: "Demo Walk-in Donor",
+    bloodType: "A+",
+    donorStatus: "approved",
+    applicationStatus: "approved",
+    isDonor: false,
+    appointmentStatus: "completed",
+    screeningStatus: "completed",
+    screening: { result: "eligible" },
+    collectionStatus: "completed",
+    collection: { status: "completed", date: ymd(daysAgo(2)), bagNumber: "DEMO-0001" },
+    createdAt: daysAgo(7),
   });
   await setDoc("counters/donorCodes", { last: 3 });
 

@@ -11,9 +11,13 @@ import {
   LuSearch,
   LuShieldAlert,
   LuShieldCheck,
+  LuTimer,
   LuUsers,
   LuX,
 } from "react-icons/lu";
+import { useDonationSettings } from "../../hooks/useDonationSettings";
+import { describeInterval, resolveDonationInterval } from "../../services/firestore/donationInterval";
+import DonationIntervalModal from "./DonationIntervalModal";
 import { db } from "../../firebase/config";
 import { useAuth } from "../../context/useAuth";
 import { useDocsById, useUserProfiles } from "../../hooks/useDocsById";
@@ -70,9 +74,10 @@ function Kpi({ label, value, note, icon, tone, featured, onClick }) {
   );
 }
 
-function SelectedDonor({ row, today, onAction, onClose }) {
+function SelectedDonor({ row, today, settings, onAction, onInterval, onClose }) {
   const { donor, name, profile, donations, availability } = row;
   const actions = availabilityActions(donor, today);
+  const nextInterval = resolveDonationInterval({ settings, donor });
   const address = [profile?.purok, profile?.barangay || donor.barangay, profile?.municipality || donor.municipality]
     .filter(Boolean)
     .join(", ");
@@ -107,6 +112,18 @@ function SelectedDonor({ row, today, onAction, onClose }) {
           </div>
         ))}
       </dl>
+
+      <div className="mt-2 flex items-center justify-between gap-2 rounded-xl bg-gray-50 px-3 py-2">
+        <div className="min-w-0">
+          <p className="text-[10px] font-bold uppercase tracking-wider text-gray-400">Interval for next donation</p>
+          <p className={`text-xs font-bold ${nextInterval.confirmed ? "text-gray-900" : "text-amber-800"}`} data-testid="donor-next-interval">
+            {describeInterval(nextInterval)}
+          </p>
+        </div>
+        <button onClick={onInterval} className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-gray-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-gray-700 hover:bg-gray-100">
+          <LuTimer size={13} /> Interval
+        </button>
+      </div>
 
       <div className="mt-3 rounded-xl border border-gray-100 p-3">
         <span className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${AVAILABILITY_STYLES[availability.key]}`}>{availability.label}</span>
@@ -161,6 +178,8 @@ export default function DonorsPage() {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [modal, setModal] = useState(null); // { donor, action }
+  const [intervalDonorId, setIntervalDonorId] = useState(null);
+  const { settings } = useDonationSettings();
   const [today] = useState(todayPhilippines);
 
   useEffect(
@@ -417,7 +436,9 @@ export default function DonorsPage() {
             <SelectedDonor
               row={selected}
               today={today}
+              settings={settings}
               onAction={(action) => setModal({ donor: selected.donor, action })}
+              onInterval={() => setIntervalDonorId(selected.donor.id)}
               onClose={() => update({ donor: "" })}
             />
           )}
@@ -459,6 +480,19 @@ export default function DonorsPage() {
           onClose={() => setModal(null)}
           onSaved={(message) => {
             setModal(null);
+            flash(message);
+          }}
+        />
+      )}
+
+      {intervalDonorId && donors.some((d) => d.id === intervalDonorId) && (
+        <DonationIntervalModal
+          // Live donor record, so the dialog reflects saved changes.
+          donor={donors.find((d) => d.id === intervalDonorId)}
+          settings={settings}
+          onClose={() => setIntervalDonorId(null)}
+          onSaved={(message) => {
+            setIntervalDonorId(null);
             flash(message);
           }}
         />

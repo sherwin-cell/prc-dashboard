@@ -24,7 +24,14 @@ import {
   outstandingUnitsOf,
   requestStatusLabel,
 } from '../../constants/statuses';
-import { postDonationAvailability, todayPhilippines } from './donorService';
+import {
+  SETTINGS_PATH,
+  eligibilityAfterDonation,
+  isValidDate,
+  phDateOf,
+  todayPhilippines,
+  validateDonationDate,
+} from './donationInterval';
 
 /**
  * Subscribe to one blood request so the detail page reflects changes made
@@ -150,8 +157,13 @@ export function nextDonorCode(counter) {
  *
  * Re-reads the offer and request inside a transaction so PRC cannot act on
  * an offer the donor has withdrawn or a request the requester has cancelled.
+ *
+ * Recording a donation (newStatus "donated") needs `options.donatedOn`, the
+ * actual donation date (YYYY-MM-DD, defaults to today). The interval is
+ * chosen exactly as at walk-in activation (eligibilityAfterDonation), and
+ * what was applied is stored on the offer as this donation's record.
  */
-export async function updateOfferStatus(requestId, offerId, newStatus, adminUser) {
+export async function updateOfferStatus(requestId, offerId, newStatus, adminUser, options = {}) {
   try {
     const requestRef = doc(db, 'blood_requests', requestId);
     const offerRef = doc(db, 'blood_requests', requestId, 'offers', offerId);
@@ -172,6 +184,7 @@ export async function updateOfferStatus(requestId, offerId, newStatus, adminUser
       let donorSnap = null;
       let userRef = null;
       let userSnap = null;
+      let settings = null;
       const donorId = offerSnap.data().donorId;
       if (newStatus === OfferStatus.donated && donorId) {
         donorRef = doc(db, 'donors', donorId);
@@ -179,6 +192,8 @@ export async function updateOfferStatus(requestId, offerId, newStatus, adminUser
         const userId = (donorSnap.exists() && donorSnap.data().userId) || donorId;
         userRef = doc(db, 'users', userId);
         userSnap = await tx.get(userRef);
+        const settingsSnap = await tx.get(doc(db, ...SETTINGS_PATH));
+        settings = settingsSnap.exists() ? settingsSnap.data() : null;
       }
 
       // Confirming a donor gives the offer its anonymised code (the only
@@ -214,6 +229,34 @@ export async function updateOfferStatus(requestId, offerId, newStatus, adminUser
       if (newStatus === OfferStatus.rejected) Object.assign(update, { rejectedAt: serverTimestamp(), rejectedBy: uid });
       if (newStatus === OfferStatus.donated) Object.assign(update, { donatedAt: serverTimestamp(), donatedBy: uid });
 
+      // Recording a donation: validate the actual date, then apply the same
+      // interval selection as walk-in activation. The offer keeps what was
+      // applied (its own record), so later Settings changes never rewrite it.
+      let donation = null;
+      if (newStatus === OfferStatus.donated) {
+        const today = todayPhilippines();
+        const donatedOn = options.donatedOn || today;
+        const dateError = validateDonationDate(donatedOn, {
+          today,
+          notBefore: phDateOf(offerSnap.data().createdAt),
+        });
+        if (dateError) throw new Error(dateError);
+        const donor = donorSnap?.exists() ? donorSnap.data() : {};
+        if (isValidDate(donor.lastDonationDate) && donor.lastDonationDate > donatedOn) {
+          throw new Error(
+            `This donor already has a later donation recorded (${donor.lastDonationDate}). Check the donation date.`
+          );
+        }
+        donation = eligibilityAfterDonation({ settings, donor, donationDate: donatedOn, today });
+        Object.assign(update, {
+          donatedOn,
+          donationType: donation.record.donationType,
+          intervalAppliedMonths: donation.record.intervalAppliedMonths,
+          intervalSource: donation.record.intervalSource,
+          nextEligibleDonationDate: donation.record.nextEligibleDonationDate,
+        });
+      }
+
       if (donorCode) {
         update.donorCode = donorCode.code;
         tx.set(counterRef, { last: donorCode.number, updatedAt: serverTimestamp() }, { merge: true });
@@ -226,8 +269,8 @@ export async function updateOfferStatus(requestId, offerId, newStatus, adminUser
       // Same fields as walk-in activation: the mobile app, backend matching
       // and firestore.rules then stop the donor offering until PRC marks
       // them available again after the interval.
-      if (donorSnap?.exists()) {
-        const availability = postDonationAvailability(donorSnap.data(), todayPhilippines());
+      if (donation && donorSnap?.exists()) {
+        const availability = donation.donorFields;
         tx.update(donorRef, {
           ...availability,
           lastDonationRequestId: requestId,
@@ -243,7 +286,9 @@ export async function updateOfferStatus(requestId, offerId, newStatus, adminUser
       adminUser,
       `UPDATE_OFFER_STATUS_${newStatus.toUpperCase()}`,
       requestId,
-      `Offer ${offerId} changed to ${newStatus}`
+      newStatus === OfferStatus.donated && options.donatedOn
+        ? `Offer ${offerId} changed to ${newStatus} (donated on ${options.donatedOn})`
+        : `Offer ${offerId} changed to ${newStatus}`
     );
 
     // A newly confirmed donor may complete the request.

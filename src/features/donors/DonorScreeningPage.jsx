@@ -13,6 +13,12 @@ import {
 
 import { useAuth } from "../../context/useAuth";
 import LoadingSpinner from "../../components/common/LoadingSpinner";
+import { useDonationSettings } from "../../hooks/useDonationSettings";
+import {
+  describeInterval,
+  eligibilityAfterDonation,
+  isValidDate,
+} from "../../services/firestore/donationInterval";
 
 import {
   activateDonor,
@@ -96,12 +102,44 @@ function Requirement({ completed, children }) {
   );
 }
 
+/**
+ * What activation will record, computed with the same rules as the save
+ * (eligibilityAfterDonation, shared with Mark Donated): next eligible date
+ * from the collection date, and which interval applies.
+ */
+function ActivationEligibilityPreview({ donor, settings, show }) {
+  if (!show || !isValidDate(donor.collection?.date)) return null;
+  const { nextEligibleDonationDate, interval, donorFields } = eligibilityAfterDonation({
+    settings,
+    donor,
+    donationDate: donor.collection.date,
+  });
+  return (
+    <div
+      data-testid="activation-preview"
+      className={`rounded-lg border p-3 text-xs ${
+        interval.confirmed ? "border-gray-200 bg-white text-gray-700" : "border-amber-200 bg-amber-50 text-amber-900"
+      }`}
+    >
+      <p>
+        Collection on <span className="font-semibold">{donor.collection.date}</span> → next eligible{" "}
+        <span className="font-semibold">{nextEligibleDonationDate}</span>
+      </p>
+      <p className="mt-0.5">{describeInterval(interval)}</p>
+      {donorFields.donationAvailabilityStatus === "medical_hold" && (
+        <p className="mt-1">This date has passed, so the donor will need PRC review before being marked available.</p>
+      )}
+    </div>
+  );
+}
+
 // --------------------------------------------------
 // Main Page
 // --------------------------------------------------
 
 export default function DonorScreeningPage() {
   const { currentUser } = useAuth();
+  const { settings: donationSettings } = useDonationSettings();
 
   const [donors, setDonors] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -831,6 +869,12 @@ export default function DonorScreeningPage() {
                         Blood collection completed
                       </Requirement>
                     </div>
+
+                    <ActivationEligibilityPreview
+                      donor={donor}
+                      settings={donationSettings}
+                      show={canActivate}
+                    />
 
                     <button
                       type="button"

@@ -23,6 +23,9 @@ import ArchivedDonors from '../pages/ArchivedDonors';
 // Users
 import UsersPage from '../features/users/UsersPage';
 
+// Settings
+import SettingsPage from '../features/settings/SettingsPage';
+
 // Chat
 import AdminChatListPage from '../features/chat/AdminChatListPage';
 import AdminChatRoomPage from '../features/chat/AdminChatRoomPage';
@@ -89,6 +92,12 @@ const AppRoutes = () => {
           <Route
             path="/users"
             element={<UsersPage />}
+          />
+
+          {/* Settings (PRC-controlled values, e.g. donation interval) */}
+          <Route
+            path="/settings"
+            element={<SettingsPage />}
           />
 
           {/* Chat */}

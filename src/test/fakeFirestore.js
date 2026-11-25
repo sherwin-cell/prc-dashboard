@@ -23,6 +23,8 @@ export function createFakeFirestore() {
       if (value && value.__arrayUnion) {
         const current = Array.isArray(next[key]) ? next[key] : [];
         next[key] = [...current, ...value.__arrayUnion.filter((v) => !current.includes(v))];
+      } else if (value && value.__delete) {
+        delete next[key];
       } else {
         next[key] = value;
       }
@@ -35,6 +37,16 @@ export function createFakeFirestore() {
     collection: (_db, ...segments) => ({ path: pathOf(segments) }),
     serverTimestamp: () => TS,
     arrayUnion: (...values) => ({ __arrayUnion: values }),
+    deleteField: () => ({ __delete: true }),
+    getDoc: async (ref) => snapshot(ref.path),
+    writeBatch: () => {
+      const ops = [];
+      return {
+        update: (ref, fields) => ops.push(() => applyUpdate(ref.path, fields)),
+        set: (ref, data) => ops.push(() => docs.set(ref.path, { ...data })),
+        commit: async () => ops.forEach((op) => op()),
+      };
+    },
     getDocs: async (ref) => {
       const prefix = `${ref.path}/`;
       const children = [...docs.keys()].filter(
