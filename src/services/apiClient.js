@@ -1,20 +1,27 @@
 import { auth } from "../firebase/config";
+import { isEmulatorMode } from "../firebase/emulator";
 
 // blood_connect_backend (FastAPI). Set VITE_API_BASE_URL in .env, e.g. the
 // deployed HTTPS URL for production builds. In `npm run dev` it falls back to
 // the local uvicorn default so the portal works without extra setup.
 const LOCAL_BACKEND = "http://127.0.0.1:8000";
 
-export const API_BASE_URL = String(
-  import.meta.env.VITE_API_BASE_URL || (import.meta.env.DEV ? LOCAL_BACKEND : "")
-)
-  .trim()
-  .replace(/\/+$/, "");
+// Emulator mode never calls the backend: a local backend is normally set up
+// with the production service account, so it would read and write real data.
+export const API_BASE_URL = isEmulatorMode()
+  ? ""
+  : String(import.meta.env.VITE_API_BASE_URL || (import.meta.env.DEV ? LOCAL_BACKEND : ""))
+      .trim()
+      .replace(/\/+$/, "");
 
 export const isApiConfigured = () => API_BASE_URL !== "";
 
+export const EMULATOR_BACKEND_MESSAGE =
+  "This needs the Blood-Connect backend, which is turned off in emulator mode so that test data never mixes with production.";
+
 /** fetch() as the signed-in admin (Firebase ID token as Bearer). */
 async function authorizedFetch(path, { method = "GET", body } = {}) {
+  if (isEmulatorMode()) throw new Error(EMULATOR_BACKEND_MESSAGE);
   if (!isApiConfigured()) {
     throw new Error("The backend URL is not configured. Set VITE_API_BASE_URL and rebuild the portal.");
   }

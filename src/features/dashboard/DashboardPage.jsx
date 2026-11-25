@@ -10,6 +10,9 @@ import {
   requestStatusClasses,
   faceReviewState,
   isRequestArchived,
+  outstandingUnitsOf,
+  reservedUnitsOf,
+  unitsNeededOf,
 } from '../../constants/statuses';
 import {
   LuShieldCheck,
@@ -38,7 +41,6 @@ const donorAppointmentStatus = (donor) =>
 
 const isPendingRequest = (req) => lower(req.status || RequestStatus.pending) === RequestStatus.pending;
 const isUrgent = (req) => lower(req.urgency) === URGENT;
-const unitsOf = (req) => Number(req.unitsRequired ?? req.unitsNeeded ?? 1) || 1;
 
 const toDate = (value) => {
   if (!value) return null;
@@ -188,9 +190,13 @@ const DashboardPage = () => {
         const byType = {};
         open.forEach((r) => {
           if (!BLOOD_TYPES.includes(r.bloodType)) return;
+          // Units PRC reserved from its own stock are not needed from donors
+          // (PB-12); a request fully covered by PRC stock adds nothing.
+          const outstanding = outstandingUnitsOf(r);
+          if (outstanding === 0) return;
           byType[r.bloodType] = byType[r.bloodType] || { requests: 0, units: 0 };
           byType[r.bloodType].requests += 1;
-          byType[r.bloodType].units += unitsOf(r);
+          byType[r.bloodType].units += outstanding;
         });
         setNeededByType(byType);
 
@@ -373,7 +379,12 @@ const DashboardPage = () => {
                         <LuHospital size={12} className="shrink-0" />
                         {req.hospitalName || req.hospital || 'Hospital not specified'}
                         <span className="text-gray-300">·</span>
-                        {unitsOf(req)} unit{unitsOf(req) === 1 ? '' : 's'}
+                        {unitsNeededOf(req)} unit{unitsNeededOf(req) === 1 ? '' : 's'}
+                        {reservedUnitsOf(req) > 0 && (
+                          <span className="text-violet-700">
+                            ({Math.min(reservedUnitsOf(req), unitsNeededOf(req))} from PRC stock)
+                          </span>
+                        )}
                         {neededBy && (
                           <>
                             <span className="text-gray-300">·</span> by {neededBy}

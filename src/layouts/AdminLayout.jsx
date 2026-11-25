@@ -29,6 +29,7 @@ const BACKEND_PILL = {
   offline: { label: "Backend Offline", dot: "bg-rose-500", classes: "border-rose-200 bg-rose-50 text-rose-800" },
   checking: { label: "Checking backend", dot: "bg-gray-400 animate-pulse", classes: "border-gray-200 bg-gray-50 text-gray-600" },
   unconfigured: { label: "Backend not set", dot: "bg-amber-500", classes: "border-amber-200 bg-amber-50 text-amber-800" },
+  emulator: { label: "Backend off (emulator)", dot: "bg-amber-500", classes: "border-amber-200 bg-amber-50 text-amber-800" },
 };
 
 const DONOR_LINKS = [

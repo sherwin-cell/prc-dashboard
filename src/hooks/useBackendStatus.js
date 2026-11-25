@@ -1,14 +1,20 @@
 import { useEffect, useState } from "react";
+import { isEmulatorMode } from "../firebase/emulator";
 import { API_BASE_URL, isApiConfigured } from "../services/apiClient";
 
 const INTERVAL_MS = 30_000;
 
+const initialStatus = () => {
+  if (isEmulatorMode()) return "emulator";
+  return isApiConfigured() ? "checking" : "unconfigured";
+};
+
 /**
  * Whether blood_connect_backend answers GET /health:
- * "checking" | "online" | "offline" | "unconfigured".
+ * "checking" | "online" | "offline" | "unconfigured" | "emulator".
  */
 export function useBackendStatus() {
-  const [status, setStatus] = useState(isApiConfigured() ? "checking" : "unconfigured");
+  const [status, setStatus] = useState(initialStatus);
 
   useEffect(() => {
     if (!isApiConfigured()) return undefined;

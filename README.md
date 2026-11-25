@@ -67,9 +67,43 @@ administrator, create the account in Firebase Authentication, then set
 ```bash
 npm run dev       # start the dev server at http://localhost:5173
 npm run lint      # ESLint
+npm test          # unit tests (Vitest)
 npm run build     # production build into dist/
 npm run preview   # serve the production build locally
 ```
+
+### Local emulator mode (safe testing and screenshots)
+
+Runs the portal against local Firebase emulators with fictional test data,
+so you can click through every screen without touching production.
+
+```bash
+npm run emulators       # terminal 1: Auth + Firestore emulators (needs Java 21+)
+npm run seed:emulator   # terminal 2: reset and load test data (prints the sign-in)
+npm run dev:emulator    # terminal 2: the portal in emulator mode
+```
+
+Sign in with `admin@blood-connect.test` / `emulator-only-123` (emulator only).
+The Emulator UI is at http://127.0.0.1:4000.
+
+How it stays away from production:
+
+- It is opt-in: only `npm run dev:emulator` turns it on. `vite build --mode
+  emulator` is refused, and the app refuses emulator mode in any production
+  build.
+- It never uses the Firebase config from `.env`. It uses the `demo-blood-connect`
+  project (Firebase never connects `demo-*` projects to real services) and
+  refuses any project that does not start with `demo-`, or emulator hosts
+  that are not on this computer.
+- Backend features (private files, account deletion, PRC stock notices) are
+  turned off, because a local backend normally uses the production service
+  account. The header pill shows "Backend off (emulator)".
+- An "Emulator mode" badge shows on every page, and the tab title starts
+  with `[EMULATOR]`.
+
+The emulators enforce the mobile app's real rules: `npm run emulators` copies
+`../blood_connect/firestore.rules` into `.emulator/` (git-ignored) on every
+start. Seeding clears the emulator project first, so it can be re-run any time.
 
 Run the backend alongside the portal for the features that use it:
 

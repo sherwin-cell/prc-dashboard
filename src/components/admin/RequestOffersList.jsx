@@ -171,7 +171,10 @@ const RequestOffersList = ({ requestId, requestStatus, unitsNeeded = 1, reserved
             return (
               <div
                 key={offer.id}
-                className={`p-3 rounded-xl border flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2 ${
+                // Always stacked: this list sits in the narrow request
+                // inspector, where a side-by-side row pushed the buttons
+                // past the card edge on wide screens.
+                className={`p-3 rounded-xl border flex flex-col gap-3 ${
                   inactive ? "bg-gray-50/60 border-gray-100 opacity-70" : "bg-gray-50 border-gray-200"
                 }`}
               >
@@ -205,13 +208,13 @@ const RequestOffersList = ({ requestId, requestStatus, unitsNeeded = 1, reserved
                   )}
                 </div>
 
-                <div className="flex gap-2 w-full sm:w-auto">
+                <div className="flex flex-wrap gap-2 w-full empty:hidden">
                   {pending && (
                     <>
                       <button
                         disabled={!!busyId}
                         onClick={() => handleUpdateOfferStatus(offer, OfferStatus.rejected)}
-                        className="flex-1 sm:flex-none px-3 py-1 text-xs font-semibold text-rose-700 border border-rose-200 hover:bg-rose-50 rounded-lg transition-colors disabled:opacity-50"
+                        className="flex-1 whitespace-nowrap px-3 py-1.5 text-xs font-semibold text-rose-700 border border-rose-200 hover:bg-rose-50 rounded-lg transition-colors disabled:opacity-50"
                       >
                         Decline
                       </button>
@@ -219,7 +222,7 @@ const RequestOffersList = ({ requestId, requestStatus, unitsNeeded = 1, reserved
                         <button
                           disabled={!!busyId}
                           onClick={() => handleUpdateOfferStatus(offer, OfferStatus.approved)}
-                          className="flex-1 sm:flex-none px-3 py-1 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg transition-colors disabled:opacity-50"
+                          className="flex-1 whitespace-nowrap px-3 py-1.5 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg transition-colors disabled:opacity-50"
                         >
                           {busy ? "Saving..." : "Confirm Match"}
                         </button>
@@ -230,7 +233,7 @@ const RequestOffersList = ({ requestId, requestStatus, unitsNeeded = 1, reserved
                     <button
                       disabled={!!busyId}
                       onClick={() => handleUpdateOfferStatus(offer, OfferStatus.donated)}
-                      className="flex-1 sm:flex-none px-3 py-1 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors disabled:opacity-50"
+                      className="flex-1 whitespace-nowrap px-3 py-1.5 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors disabled:opacity-50"
                     >
                       {busy ? "Saving..." : "Mark Donated"}
                     </button>
