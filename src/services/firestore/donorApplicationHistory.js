@@ -9,7 +9,7 @@
  *
  * donor_application_history/{uid}_{applicationKey}: userId, outcome
  * ('rejected' | 'cancelled'), reason, prcNote?, reapplicationAllowed,
- * bloodType (as declared), applicationKey, appliedAt, decidedAt, decidedBy.
+ * bloodType (as declared), confirmedBloodType? (PRC), applicationKey, appliedAt, decidedAt, decidedBy.
  *
  * applicationKey is the submission time in milliseconds, the same key the
  * app uses to avoid listing the latest application twice.
@@ -40,6 +40,8 @@ export function closedApplicationEntry(donorId, donor, { outcome, reason, prcNot
     ...(String(prcNote || "").trim() ? { prcNote: String(prcNote).trim() } : {}),
     reapplicationAllowed: reapplicationAllowed === true,
     bloodType: donor?.bloodType || "",
+    // PRC's blood typing at the visit (§3.4), when it happened.
+    ...(donor?.confirmedBloodType ? { confirmedBloodType: donor.confirmedBloodType } : {}),
     applicationKey: applicationKeyOf(donor),
     appliedAt: donor?.appliedForDonorAt || donor?.createdAt || null,
     decidedAt: serverTimestamp(),

@@ -95,8 +95,8 @@ function DonationIntervalCard({ settings }) {
         <div>
           <h2 className="text-base font-bold text-gray-900">Donation interval · Whole blood</h2>
           <p className="mt-1 max-w-2xl text-sm text-gray-500">
-            Sets the next eligible donation date when PRC records a whole-blood donation (Mark Donated on a
-            request, or walk-in donor activation). A donor-specific interval set by PRC takes priority.
+            Sets the next eligible donation date when PRC records a whole-blood donation on Screening &amp;
+            Collection. A donor-specific interval set by PRC takes priority.
           </p>
         </div>
         <StatusBadge current={current} />

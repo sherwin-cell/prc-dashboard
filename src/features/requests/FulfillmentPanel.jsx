@@ -1,6 +1,7 @@
 // Step 4: Ready for Pickup and partial fulfillment for one request.
-// Collection (Mark Donated, in the offers list) and release are separate:
-// PRC assesses each collected offer, allocates units to this request, marks
+// Collection and release are separate: donors respond with blood PRC already
+// collected and confirmed available (Official Workflow §4.4-§4.5; older
+// offers were marked donated by PRC). PRC allocates units to this request, marks
 // units ready (12-hour pickup window) and records what was released.
 // Every button runs ONE transaction (fulfillmentService.runFulfillmentAction)
 // against the revision this screen showed, so a double submit or a change by
@@ -603,7 +604,7 @@ export default function FulfillmentPanel({ request, onNotice }) {
           <LuDroplet size={13} /> Donor collections
         </h4>
         {donated.length === 0 && Object.keys(collections).length === 0 ? (
-          <p className="text-xs text-gray-400">No donations recorded yet. Use Mark Donated on a confirmed offer first.</p>
+          <p className="text-xs text-gray-400">No donated blood assigned yet. It appears here when a donor responds to this request with a donation PRC marked Available (Donors › Donations).</p>
         ) : (
           // Compact rows (the inspector is narrow): one per collected offer.
           <ul className="divide-y divide-gray-100 rounded-xl border border-gray-200" data-testid="collections">

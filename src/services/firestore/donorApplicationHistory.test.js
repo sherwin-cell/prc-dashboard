@@ -59,7 +59,8 @@ describe("closing an application keeps a copy", () => {
     fake.store.seed("donors/d1", {
       userId: "d1",
       applicationStatus: "cancellation_requested",
-      bloodType: "B+",
+      bloodType: "Unknown",
+      confirmedBloodType: "B+",
       appliedForDonorAt: appliedAt,
       cancellationRequest: { reason: "Moved away.", status: "pending", previousStatus: "approved" },
     });
@@ -70,7 +71,8 @@ describe("closing an application keeps a copy", () => {
       reason: "Moved away.",
       prcNote: "Confirmed by phone.",
       reapplicationAllowed: false,
-      bloodType: "B+",
+      bloodType: "Unknown",
+      confirmedBloodType: "B+",
     });
   });
 
