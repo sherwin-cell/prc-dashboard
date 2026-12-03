@@ -82,6 +82,14 @@ export function createFakeFirestore() {
     setDoc: async (ref, data) => {
       docs.set(ref.path, { ...data });
     },
+    addDoc: async (ref, data) => {
+      let n = docs.size + 1;
+      while (docs.has(`${ref.path}/auto${n}`)) n += 1;
+      const path = `${ref.path}/auto${n}`;
+      docs.set(path, { ...data });
+      return { id: path.split("/").pop(), path };
+    },
+    updateDoc: async (ref, fields) => applyUpdate(ref.path, fields),
     runTransaction: async (_db, fn) => {
       // Lets a test change data between a service's pre-reads and its transaction.
       if (hooks.beforeTransaction) await hooks.beforeTransaction();

@@ -274,19 +274,13 @@ const AdminLayout = () => {
                 {!collapsed && <span className="truncate">Support Chats</span>}
               </NavLink>
 
-              {/* Announcements: deferred. */}
               <NavLink
                 to="/announcements"
-                title="Announcements (under development)"
+                title="Announcements"
                 className={() => linkClasses(isAnnouncementsPath, collapsed)}
               >
                 <LuMegaphone size={18} className="shrink-0" />
-                {!collapsed && (
-                  <>
-                    <span className="truncate">Announcements</span>
-                    <span className="ml-auto rounded bg-amber-400/15 px-1.5 py-0.5 text-[9px] font-bold uppercase text-amber-300">Soon</span>
-                  </>
-                )}
+                {!collapsed && <span className="truncate">Announcements</span>}
               </NavLink>
 
               <NavLink to="/settings" title="Settings" className={({ isActive }) => linkClasses(isActive, collapsed)}>

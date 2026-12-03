@@ -287,8 +287,7 @@ const DashboardPage = () => {
             to="/announcements"
             className="self-start sm:self-auto inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#D32F2F] hover:bg-red-700 text-white text-xs font-bold shadow-xs transition-colors"
           >
-            <LuMegaphone size={15} /> Broadcast Advisory
-            <span className="bg-white/20 text-[9px] font-bold uppercase px-1.5 py-0.5 rounded">Soon</span>
+            <LuMegaphone size={15} /> Post Announcement
           </Link>
         </div>
       </div>

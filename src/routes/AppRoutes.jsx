@@ -32,11 +32,8 @@ import SettingsPage from '../features/settings/SettingsPage';
 import AdminChatListPage from '../features/chat/AdminChatListPage';
 import AdminChatRoomPage from '../features/chat/AdminChatRoomPage';
 
-// Announcements (under development; the original pages are commented out)
-import AnnouncementsUnderDevelopment from '../features/announcements/AnnouncementsUnderDevelopment';
-// import CreateAnnouncementPage from '../features/announcements/CreateAnnouncementPage';
-// import PublishedAnnouncementsPage from '../features/announcements/PublishedAnnouncementsPage';
-// import ArchivedAnnouncements from '../pages/ArchivedAnnouncements';
+// Announcements
+import AnnouncementsPage from '../features/announcements/AnnouncementsPage';
 
 const AppRoutes = () => {
   return (
@@ -131,25 +128,9 @@ const AppRoutes = () => {
           />
 
           <Route
-            path="/announcements/*"
-            element={<AnnouncementsUnderDevelopment />}
-          />
-
-          {/* Announcements
-          <Route
             path="/announcements"
-            element={<CreateAnnouncementPage />}
+            element={<AnnouncementsPage />}
           />
-
-          <Route
-            path="/announcements/published"
-            element={<PublishedAnnouncementsPage />}
-          />
-
-          <Route
-            path="/announcements/archive"
-            element={<ArchivedAnnouncements />}
-          /> */}
 
           {/* Unknown routes */}
           <Route

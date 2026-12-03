@@ -10,6 +10,7 @@
 import { arrayUnion, doc, runTransaction, serverTimestamp, Timestamp } from "firebase/firestore";
 import { db } from "../../firebase/config";
 import { logAdminAction } from "../auditService";
+import { DONOR_APPLICATION_HISTORY, closedApplicationEntry, historyIdOf } from "./donorApplicationHistory";
 
 export const DONOR_CANCELLATION_REQUESTED = "cancellation_requested";
 export const DONOR_CANCELLED = "cancelled";
@@ -60,6 +61,19 @@ async function decide(donorId, adminUser, decision, { note = "", reapplicationAl
     };
     const status = decision === "approved" ? DONOR_CANCELLED : statusBeforeDonorCancellationOf(donor);
     restored = status;
+    if (decision === "approved") {
+      // The cancelled application stays in History (Official Workflow §3.2).
+      tx.set(
+        doc(db, DONOR_APPLICATION_HISTORY, historyIdOf(donorId, donor)),
+        closedApplicationEntry(donorId, donor, {
+          outcome: "cancelled",
+          reason: pending.reason,
+          prcNote: text,
+          reapplicationAllowed,
+          adminUser,
+        })
+      );
+    }
     tx.update(donorRef, {
       applicationStatus: status,
       donorStatus: status,

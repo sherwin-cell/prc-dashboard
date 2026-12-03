@@ -26,6 +26,11 @@ import {
   canArchiveDonor,
   isDonorLegacyArchived,
 } from "../../constants/statuses";
+import {
+  DONOR_APPLICATION_HISTORY,
+  closedApplicationEntry,
+  historyIdOf,
+} from "./donorApplicationHistory";
 
 // =====================================================
 // HELPERS
@@ -419,7 +424,21 @@ export async function updateDonorStatus(
 
     const reviewEventId = crypto.randomUUID();
 
-    await updateDoc(donorRef, {
+    // A rejected application stays in the applicant's History even after a
+    // new application replaces donors/{uid} (Official Workflow §3.2).
+    const batch = writeBatch(db);
+    if (newStatus === "rejected") {
+      batch.set(
+        doc(db, DONOR_APPLICATION_HISTORY, historyIdOf(donorId, donor)),
+        closedApplicationEntry(donorId, donor, {
+          outcome: "rejected",
+          reason: rejectionReason,
+          reapplicationAllowed,
+          adminUser,
+        })
+      );
+    }
+    batch.update(donorRef, {
       applicationStatus: newStatus,
       donorStatus: newStatus,
       reviewEventId,
@@ -435,6 +454,7 @@ export async function updateDonorStatus(
           : false,
       updatedAt: serverTimestamp(),
     });
+    await batch.commit();
 
     await logAdminAction(
       adminUser,
