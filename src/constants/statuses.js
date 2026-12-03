@@ -17,6 +17,10 @@ export const RequestStatus = {
   // PRC confirmed blood is ready for release; the requester follows PRC's
   // pickup arrangements within the pickup window (Step 4).
   readyForPickup: "ready_for_pickup",
+  // The requester asked to cancel; PRC is reviewing it (Official Workflow
+  // §2.3). cancellationRequest.previousStatus is restored if PRC declines.
+  // Not open: no offer approvals, PRC stock or fulfillment until PRC decides.
+  cancellationRequested: "cancellation_requested",
   fulfilled: "fulfilled",
   cancelled: "cancelled", // withdrawn by the requester
   rejected: "rejected",
@@ -69,17 +73,20 @@ export const requestStatusLabel = (status) => {
     case "":
     case RequestStatus.pending:
       return "Pending review";
+    // Official Workflow name. "matched" (all units covered by confirmed
+    // donors) is not a workflow status; coverage is shown as progress.
     case RequestStatus.approved:
     case RequestStatus.active:
-      return "Open to donors";
     case RequestStatus.matched:
-      return "Donor matched";
+      return "Approved";
     case RequestStatus.readyForPickup:
       return "Ready for pickup";
+    case RequestStatus.cancellationRequested:
+      return "Cancellation requested";
     case RequestStatus.fulfilled:
       return "Fulfilled";
     case RequestStatus.cancelled:
-      return "Cancelled by requester";
+      return "Cancelled";
     case RequestStatus.rejected:
       return "Rejected";
     case RequestStatus.expired:
@@ -152,6 +159,9 @@ export const OfferStatus = {
   withdrawn: "withdrawn",
   donated: "donated",
   legacyAccepted: "accepted", // older requester-side "Accept"; counts as approved
+  // A donor's chosen donation PRC could not use for this request; the
+  // donation is available again (Official Workflow §4.5, owner decision).
+  notUsed: "not_used",
 };
 
 /** PRC confirmed the match but the donation is not recorded yet. */
@@ -200,7 +210,10 @@ export function releasedUnitsOf(request) {
 // Cancellation (X2)
 // ---------------------------------------------------------------------------
 
-/** Statuses the requester may still cancel from (firestore.rules cancellableRequestStatuses). */
+/**
+ * Statuses the requester may ask PRC to cancel from (firestore.rules
+ * cancellableRequestStatuses). Every cancellation is reviewed by PRC (W8).
+ */
 const REQUEST_CANCELLABLE = [
   RequestStatus.pending,
   RequestStatus.approved,
@@ -221,6 +234,8 @@ export const CancellationRequestStatus = {
 export const OfferClosedReason = {
   requestFulfilled: "request_fulfilled",
   requestCancelled: "request_cancelled",
+  // The request was deleted; the backend closed the offer (request_cleanup.py).
+  requestRemoved: "request_removed",
 };
 
 export const CancellationReviewReason = {
@@ -239,11 +254,12 @@ export const cancellationReviewLabel = (reason) =>
   })[reason] || reason;
 
 /**
- * Why cancelling this request needs PRC's review (empty: the requester may
- * cancel directly). Same as bloodCommitted() in firestore.rules and
- * RequestCancellation in the app: a PRC-confirmed donor (matchedDonorCodes,
- * or status matched), a CURRENT PRC reservation (prcStock.reservedUnits is a
- * number > 0; prcStockNotices is only the notice log), or ready for pickup.
+ * What PRC has already committed to this request, shown when PRC reviews a
+ * cancellation (every cancellation is reviewed, W8; empty means nothing is
+ * committed yet). Same as RequestCancellation.reviewReasons in the app: a
+ * PRC-confirmed donor (matchedDonorCodes, or status matched), a CURRENT PRC
+ * reservation (prcStock.reservedUnits is a number > 0; prcStockNotices is
+ * only the notice log), ready for pickup, or units already released.
  */
 export function cancellationReviewReasons(request) {
   const reasons = [];
@@ -261,15 +277,34 @@ export function cancellationReviewReasons(request) {
 
 export const needsCancellationReview = (request) => cancellationReviewReasons(request).length > 0;
 
-/** The requester's cancellation request waiting for PRC, or null. */
+/**
+ * The requester's cancellation request waiting for PRC, or null. The request
+ * shows cancellation_requested while PRC reviews it (W8); requests asked
+ * before W8 kept their status with a pending cancellationRequest and still
+ * count until PRC decides.
+ */
 export const pendingCancellationOf = (request) =>
   norm(request?.cancellationRequest?.status) === CancellationRequestStatus.pending &&
-  isRequestCancellable(request?.status)
+  (norm(request?.status) === RequestStatus.cancellationRequested || isRequestCancellable(request?.status))
     ? request.cancellationRequest
     : null;
 
+/**
+ * The status PRC restores when it declines a cancellation (W8): the
+ * request's status before the requester asked, or null for requests asked
+ * before W8 (their status never changed). Only a cancellable status is
+ * accepted, so a bad value can never reopen a closed request.
+ */
+export const statusBeforeCancellationOf = (request) => {
+  if (norm(request?.status) !== RequestStatus.cancellationRequested) return null;
+  const previous = norm(request?.cancellationRequest?.previousStatus);
+  return isRequestCancellable(previous) ? previous : RequestStatus.active;
+};
+
 export const offerStatusLabel = (status, rejectionReason) => {
   switch (norm(status)) {
+    case OfferStatus.notUsed:
+      return "Not used for this request";
     case "":
     case OfferStatus.pending:
       return "Waiting for PRC";
@@ -279,7 +314,9 @@ export const offerStatusLabel = (status, rejectionReason) => {
     case OfferStatus.rejected:
       return norm(rejectionReason) === OfferClosedReason.requestCancelled
         ? "Closed: request cancelled"
-        : "Declined";
+        : norm(rejectionReason) === OfferClosedReason.requestRemoved
+          ? "Closed: request removed"
+          : "Declined";
     case OfferStatus.withdrawn:
       return "Withdrawn by donor";
     case OfferStatus.donated:
@@ -299,6 +336,7 @@ export const offerStatusClasses = (status) => {
     case OfferStatus.rejected:
       return "bg-rose-100 text-rose-800";
     case OfferStatus.withdrawn:
+    case OfferStatus.notUsed:
       return "bg-gray-200 text-gray-700";
     default:
       return "bg-amber-100 text-amber-800";
@@ -318,7 +356,8 @@ export const FaceVerificationResult = {
 
 /**
  * Where a user stands on identity verification:
- * "verified" | "needs_review" (automatic match failed) | "rejected" | "not_started".
+ * "verified" | "needs_review" (automatic face match failed; shown as "Face match
+ * failed", no PRC action) | "rejected" (legacy PRC decision) | "not_started".
  */
 export const faceReviewState = (user) => {
   const result = norm(user?.faceVerification?.result);
@@ -331,8 +370,8 @@ export const faceReviewState = (user) => {
 export const faceReviewLabel = (state) =>
   ({
     verified: "Verified",
-    needs_review: "Needs review",
-    rejected: "Rejected by PRC",
+    needs_review: "Face match failed",
+    rejected: "Rejected (legacy PRC decision)",
     not_started: "Not verified",
   })[state] || "Not verified";
 
@@ -354,13 +393,45 @@ export const faceAttemptLabel = (outcome) =>
     invalid_selfie: "Invalid selfie",
     selfie_too_large: "Selfie too large",
     not_configured: "Server not configured",
-    attempt_limit: "Daily limit reached",
+    attempt_limit: "Face verification locked (too many failed attempts)",
+    id_check_limit: "ID verification locked",
+    id_check_required: "ID not checked yet (not counted)",
+    server_busy: "Server busy, retry (not counted)",
     id_image_unavailable: "ID image unavailable",
     no_face_in_selfie: "No face in selfie",
-    no_face_in_id: "No face on ID",
+    no_face_in_id: "No face on ID (user retakes ID)",
     matcher_unavailable: "Matcher unavailable",
     upload_failed: "Selfie upload failed",
+    profile_incomplete: "Profile incomplete",
+    id_resubmit_required: "ID needs resubmission",
+    id_number_unreadable: "ID number unreadable (user retakes ID, not counted)",
+    birthday_unreadable: "Date of birth unreadable (user retakes ID, not counted)",
+    name_unreadable: "Name unreadable (user retakes ID, not counted)",
+    address_unreadable: "Address unreadable (user retakes ID, not counted)",
+    id_profile_mismatch: "ID does not match profile",
+    id_unreadable: "ID unreadable (not counted)",
+    identity_check_unavailable: "ID reader unavailable",
+    duplicate_id: "ID registered to another account",
   })[norm(outcome)] || outcome || "Unknown";
+
+// id_verifications/{uid}.identityCheck.result: the backend read the ID,
+// compared its name, date of birth and (for IDs that print one) address with
+// the profile, and read its ID number.
+export const identityCheckLabel = (result) =>
+  ({
+    match: "Matches profile",
+    name_mismatch: "Name does not match profile",
+    name_unreadable: "Name could not be read",
+    birthday_mismatch: "Date of birth does not match profile",
+    birthday_unreadable: "Date of birth could not be read",
+    address_mismatch: "Address does not match profile",
+    address_unreadable: "Address could not be read",
+    id_number_mismatch: "ID number not found on ID",
+    unreadable: "ID could not be read",
+    profile_incomplete: "Profile incomplete",
+    duplicate_id: "ID registered to another account",
+    id_number_unreadable: "ID number could not be read",
+  })[norm(result)] || (result ? result : "Not checked yet");
 
 // donors/{uid} application status: applicationStatus, then donorStatus,
 // then status (the same precedence as the backend). The app knows pending /

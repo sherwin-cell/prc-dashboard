@@ -173,16 +173,61 @@ export function reservationLimits(request, offers = []) {
   return { max, min: max === 0 ? 0 : Math.max(1, q.readyStock) };
 }
 
-/** Donors may still offer: open to donors and units still needed from new donors. */
-export const acceptingOffersFor = (status, q) => ACCEPTING_STATUSES.includes(norm(status)) && q.stillNeeded > 0;
+// --- Donor matching authorization (Official Workflow §2.2 B, §4.1 #4) ------
+// blood_requests/{id}.donorMatching = { status: "not_authorized" | "authorized",
+//   units, note, authorizedBy, authorizedAt, updatedAt }. Approving a request
+// does not open it to donors: PRC checks its stock, then may authorize donor
+// matching for the outstanding units. Requests approved before this field
+// existed have no donorMatching and stay open as they were (legacy).
+// Same as matching_authorized / donor_units_wanted in prc_stock/model.py.
+export const DonorMatchingStatus = { notAuthorized: "not_authorized", authorized: "authorized" };
+
+export const matchingAuthorized = (request) => {
+  const m = request?.donorMatching;
+  if (!m || typeof m !== "object") return true;
+  return norm(m.status) === DonorMatchingStatus.authorized;
+};
+
+/** Whether PRC has decided on donor matching for this request yet (false for legacy requests). */
+export const matchingDecisionPending = (request) => {
+  const m = request?.donorMatching;
+  return Boolean(m && typeof m === "object" && norm(m.status) !== DonorMatchingStatus.authorized);
+};
+
+/** The units PRC authorized, or null (legacy or not authorized). */
+export const authorizedUnitsOf = (request) => {
+  const m = request?.donorMatching;
+  if (!m || norm(m.status) !== DonorMatchingStatus.authorized) return null;
+  return Number.isInteger(m.units) && m.units > 0 ? m.units : null;
+};
+
+/** Units donors are asked for: the outstanding units, capped at what PRC authorized. */
+export const donorFacingUnits = (request, q) => {
+  const cap = authorizedUnitsOf(request);
+  return cap == null ? q.outstanding : Math.min(cap, q.outstanding);
+};
+
+/** Units still wanted from new donors: 0 until PRC authorizes matching. */
+export const donorUnitsWanted = (request, q) =>
+  matchingAuthorized(request) ? Math.max(0, donorFacingUnits(request, q) - q.coverage) : 0;
+
+/**
+ * Donors may still offer: open to donors, matching authorized and units
+ * still wanted. Without `request` only the quantities count (the shared
+ * fulfillment_cases.json table).
+ */
+export const acceptingOffersFor = (status, q, request) =>
+  ACCEPTING_STATUSES.includes(norm(status)) && (request ? donorUnitsWanted(request, q) : q.stillNeeded) > 0;
 
 /** Status after an accounting change (open requests only). */
 export function nextStatusFor(currentStatus, q) {
   const s = norm(currentStatus);
   if (q.remaining === 0) return "fulfilled";
   if (q.readyTotal > 0) return READY_FOR_PICKUP;
-  if (q.outstanding > 0 && q.stillNeeded === 0) return "matched";
-  return s === "approved" || s === "active" ? s : "active";
+  // Official Workflow: open requests are "approved"; donor coverage is not a
+  // status (legacy "active" / "matched" become "approved").
+  void s;
+  return "approved";
 }
 
 /**
@@ -369,6 +414,12 @@ export function planAction(request, offers, action, nowMs = Date.now()) {
         touched.add(d.offerId);
       }
       if (pickup) pickup.fromStock -= fromStock;
+      // The requester did not show up: the backend tells them the blood is
+      // no longer ready (only then; other corrections are not notified).
+      if (type === LogType.unready) {
+        entry.reason = reasonOf(action.reason, "the reason the blood is no longer ready");
+        if (action.noShow === true) entry.noShow = true;
+      }
       if (type === LogType.released) {
         fulfillment.releasedFromStock += fromStock;
         fulfillment.releasedFromDonors += donors.reduce((s, d) => s + d.units, 0);

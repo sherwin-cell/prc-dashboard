@@ -1,17 +1,50 @@
 import { useState } from "react";
 import { LuPackageCheck, LuX } from "react-icons/lu";
 import { RequestStatus, unitsNeededOf } from "../../constants/statuses";
-import { quantities, reservationLimits } from "../../services/firestore/fulfillment";
+import { patientNameOf } from "./requestQueue";
+import { LogType, PICKUP_WINDOW_HOURS, quantities, reservationLimits } from "../../services/firestore/fulfillment";
+import { runFulfillmentAction } from "../../services/firestore/fulfillmentService";
 import { notifyPrcStock } from "../../services/prcStockService";
 
-const DEFAULT_INSTRUCTIONS =
-  "Claim the reserved blood at the PRC Sorsogon Chapter blood bank. " +
-  "Bring a valid ID and the original Blood Request Form signed by the physician.";
+const unitsText = (n) => `${n} unit${n === 1 ? "" : "s"}`;
+/**
+ * What the person picking up the blood brings: their own valid ID and the
+ * patient's latest Blood Request Form. Named when the requester said who
+ * picks up (blood_requests.bloodPickup, request step 1).
+ */
+const bringFor = (request) => {
+  const name = String(request?.bloodPickup?.name || "").trim();
+  return name
+    ? `${name}, who will pick up the blood, must bring their own valid ID and the patient's latest Blood Request Form (BRF).`
+    : "The person picking up the blood must bring their own valid ID and the patient's latest Blood Request Form (BRF).";
+};
 
-const chatTextFor = (request, units, instructions) =>
-  `Good news: PRC Sorsogon has reserved ${units} unit${units === 1 ? "" : "s"} of ` +
-  `${request.bloodType || "blood"}${request.component ? ` (${request.component})` : ""} ` +
-  `for ${request.patientName || "your patient"}. ${instructions}`;
+/**
+ * Suggested pickup instructions. The wording depends on whether PRC's stock
+ * covers every unit still needed and whether PRC marks it ready now
+ * (Official Workflow §2.3 / §5: the requester goes to PRC only after the
+ * Ready for Pickup notice).
+ *   ready   - all units covered and ready: claim within the pickup time.
+ *   waiting - all units covered, not ready yet: wait for the notice.
+ *   partial - some units still needed: those come from donors.
+ */
+const instructionsFor = (mode, rest, bring) =>
+  ({
+    ready: `Claim the blood at the PRC Sorsogon Chapter blood bank within ${PICKUP_WINDOW_HOURS} hours. ${bring}`,
+    waiting: `Please wait for the Ready for Pickup notice before going to PRC. Then claim the blood at the PRC Sorsogon Chapter blood bank. ${bring}`,
+    partial:
+      `The other ${unitsText(rest)} will come from blood donors through PRC. Please wait for the Ready for Pickup notice before going to PRC. ${bring}`,
+  })[mode];
+
+const chatTextFor = (request, units, mode, instructions) => {
+  const blood = `${request.bloodType || "blood"}${request.component ? ` (${request.component})` : ""}`;
+  const patient = patientNameOf(request) || "your patient";
+  const lead =
+    mode === "ready"
+      ? `Good news: PRC Sorsogon has ${unitsText(units)} of ${blood} ready for pickup for ${patient}.`
+      : `PRC Sorsogon has reserved ${unitsText(units)} of ${blood} for ${patient}.`;
+  return `${lead} ${instructions}`;
+};
 
 /**
  * "Notify: Blood Available at PRC". The backend records the reservation,
@@ -29,16 +62,24 @@ export default function PrcStockModal({ request, adminUser, onClose, onDone }) {
   const [units, setUnits] = useState(
     Math.min(limits.max, Math.max(limits.min, Number(previous.reservedUnits) || limits.max))
   );
-  const [instructions, setInstructions] = useState(previous.pickupInstructions || DEFAULT_INSTRUCTIONS);
+  // null = follow the suggested wording; a string once PRC edits it.
+  const [instructionsEdit, setInstructionsEdit] = useState(previous.pickupInstructions || null);
+  // All units covered: PRC may confirm the blood is ready now (starts the
+  // 12-hour pickup time and sends the Ready for Pickup notice).
+  const [markReady, setMarkReady] = useState(true);
   const [sendChat, setSendChat] = useState(true);
   // null = follow the units and instructions; a string once PRC edits it.
   const [chatEdit, setChatEdit] = useState(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
-  const chatText = chatEdit ?? chatTextFor(request, units, instructions.trim());
   const pending = (request.status || RequestStatus.pending) === RequestStatus.pending;
-  const remaining = needed - units;
+  // Units still needed after this reservation (before any donor).
+  const remaining = Math.max(0, needed - q.released - (Number.isInteger(units) ? units : 0));
+  const covered = remaining === 0;
+  const mode = covered ? (markReady ? "ready" : "waiting") : "partial";
+  const instructions = instructionsEdit ?? instructionsFor(mode, remaining, bringFor(request));
+  const chatText = chatEdit ?? chatTextFor(request, units, mode, instructions.trim());
   const unitsValid = limits.max > 0 && Number.isInteger(units) && units >= limits.min && units <= limits.max;
   const instructionsValid = instructions.trim().length >= 10;
 
@@ -53,7 +94,23 @@ export default function PrcStockModal({ request, adminUser, onClose, onDone }) {
         { reservedUnits: units, pickupInstructions: instructions.trim(), chatMessage: sendChat ? chatText.trim() : null },
         adminUser
       );
-      onDone(result);
+      let readyMarked = false;
+      let readyError = "";
+      if (mode === "ready") {
+        try {
+          // The notice above advanced fulfillmentRevision by one.
+          await runFulfillmentAction(
+            request.id,
+            { type: LogType.ready, fromStock: units, donorUnits: [], instructions: instructions.trim() },
+            adminUser,
+            (Number(request.fulfillmentRevision) || 0) + 1
+          );
+          readyMarked = true;
+        } catch (err) {
+          readyError = err.message || "Could not mark the blood ready.";
+        }
+      }
+      onDone({ ...result, readyMarked, readyError });
     } catch (err) {
       setError(err.message || "Could not notify the requester.");
       setBusy(false);
@@ -71,7 +128,7 @@ export default function PrcStockModal({ request, adminUser, onClose, onDone }) {
             <div>
               <h3 id="prc-stock-title" className="text-base font-bold text-gray-900">Notify: Blood Available at PRC</h3>
               <p className="text-xs text-gray-500">
-                {request.patientName || "Patient"} · {request.bloodType} · {needed} unit{needed === 1 ? "" : "s"} requested
+                {patientNameOf(request) || "Patient"} · {request.bloodType} · {needed} unit{needed === 1 ? "" : "s"} requested
               </p>
             </div>
           </div>
@@ -97,7 +154,7 @@ export default function PrcStockModal({ request, adminUser, onClose, onDone }) {
         )}
 
         <label className="block text-xs font-semibold text-gray-700">
-          Reserved units
+          Units PRC can give from its stock
           <input
             type="number"
             min={limits.min}
@@ -118,7 +175,7 @@ export default function PrcStockModal({ request, adminUser, onClose, onDone }) {
           PRC Sorsogon pickup instructions
           <textarea
             value={instructions}
-            onChange={(e) => setInstructions(e.target.value)}
+            onChange={(e) => setInstructionsEdit(e.target.value)}
             rows={4}
             maxLength={600}
             className="mt-1 w-full rounded-xl border border-gray-300 p-2.5 text-xs font-normal text-gray-800 focus:border-violet-500 focus:outline-none"
@@ -126,6 +183,24 @@ export default function PrcStockModal({ request, adminUser, onClose, onDone }) {
           <span className="mt-0.5 block text-right font-normal text-gray-400">{instructions.trim().length}/600</span>
           {!instructionsValid && <span className="block font-normal text-rose-700">Add at least a short instruction (10+ characters).</span>}
         </label>
+
+        {instructionsEdit !== null && (
+          <button type="button" onClick={() => setInstructionsEdit(null)} className="-mt-2 text-[11px] font-semibold text-violet-700 hover:underline">
+            Use the suggested instructions
+          </button>
+        )}
+
+        {unitsValid && covered && (
+          <label className="flex items-start gap-2 rounded-xl border border-teal-200 bg-teal-50 p-3 text-xs font-semibold text-teal-950" data-testid="mark-ready-now">
+            <input type="checkbox" checked={markReady} onChange={(e) => setMarkReady(e.target.checked)} className="mt-0.5 accent-teal-600" />
+            <span>
+              The blood is ready now: also mark it Ready for pickup
+              <span className="block font-normal text-teal-900">
+                The requester gets the Ready for Pickup notice and has {PICKUP_WINDOW_HOURS} hours to claim it. Untick if PRC still has to prepare it.
+              </span>
+            </span>
+          </label>
+        )}
 
         <div className="space-y-2 rounded-xl border border-gray-200 p-3">
           <label className="flex items-center gap-2 text-xs font-semibold text-gray-700">
@@ -154,9 +229,9 @@ export default function PrcStockModal({ request, adminUser, onClose, onDone }) {
         <ul className="list-disc space-y-1 pl-5 text-[11px] text-gray-600">
           <li>The requester gets an in-app notification and a push on their phone.</li>
           {pending && <li><strong>This also approves the request</strong> (the review checklist is complete).</li>}
-          {pending && unitsValid && (remaining > 0
-            ? <li>The remaining {remaining} unit{remaining === 1 ? "" : "s"} will be opened to matching donors.</li>
-            : <li>All units are covered, so donors will not be alerted.</li>)}
+          {unitsValid && (remaining > 0
+            ? <li>The other {remaining} unit{remaining === 1 ? "" : "s"} stay outstanding: authorize donor matching for them if PRC needs donors.</li>
+            : <li>PRC stock covers every unit, so no donors are needed.</li>)}
         </ul>
 
         {error && <p role="alert" className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs font-semibold text-rose-800">{error}</p>}

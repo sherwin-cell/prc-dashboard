@@ -14,6 +14,7 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
+import DonorCancellationReview from "./DonorCancellationReview";
 
 const QUESTIONS = [
   ['1', 'Do you feel well and healthy today?'],
@@ -301,6 +302,14 @@ export default function DonorDetail({
           <AlertTriangle size={18} />
           {error}
         </div>
+      )}
+
+      {/* The applicant asked to cancel (Official Workflow §3.2). */}
+      <DonorCancellationReview donor={data} onDone={(message) => setOverrides((o) => ({ ...o, _notice: message }))} />
+      {data._notice && (
+        <p role="status" className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-sm font-semibold text-emerald-900">
+          {data._notice}
+        </p>
       )}
 
       <section className="space-y-5 rounded-2xl border bg-white p-5 shadow-sm">

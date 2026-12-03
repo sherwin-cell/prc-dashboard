@@ -5,16 +5,17 @@ import {
   getUsers,
   getUserIdSubmission,
   getFaceVerificationAttempts,
-  reviewFaceVerification,
   deleteUserAccount,
 } from "../../services/firestore/userService";
 import { useAuth } from "../../context/useAuth";
 import {
   faceAttemptLabel,
+  identityCheckLabel,
   faceReviewClasses,
   faceReviewLabel,
   faceReviewState,
 } from "../../constants/statuses";
+import { memberIdLabel, userMatchesSearch } from "./userSearch";
 
 const display = (value) => value === null || value === undefined || value === "" ? "N/A" : String(value);
 const formatDate = (value) => {
@@ -27,11 +28,11 @@ const formatDate = (value) => {
 const formatScore = (value) => typeof value === "number" ? value.toFixed(3) : "N/A";
 
 const PROVIDERS = { opencv_sface: "OpenCV SFace (open-source, server-side)" };
-const METHODS = { automatic: "Automatic face match", admin_review: "PRC manual review" };
+const METHODS = { automatic: "Automatic face match", admin_review: "PRC manual review (legacy)" };
 
 const FILTERS = [
   { key: "all", label: "All" },
-  { key: "needs_review", label: "Needs review" },
+  { key: "needs_review", label: "Face match failed" },
   { key: "not_started", label: "Not verified" },
   { key: "verified", label: "Verified" },
 ];
@@ -79,16 +80,13 @@ function PhotoComparison({ selfieUrl, selfieLabel, idUrl, loading }) {
   );
 }
 
-function FaceReview({ user, idSubmission, onReviewed }) {
-  const { currentUser } = useAuth();
+// Read-only: identity is verified automatically by the backend. PRC can see
+// the result, the attempts and the selfies, but cannot approve or reject it.
+function FaceReview({ user, idSubmission }) {
   const face = user.faceVerification || {};
-  const state = faceReviewState(user);
   const [attempts, setAttempts] = useState([]);
   const [attemptsLoading, setAttemptsLoading] = useState(true);
   const [attemptsError, setAttemptsError] = useState("");
-  const [note, setNote] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [reviewError, setReviewError] = useState("");
 
   // Keyed by user in the parent, so this starts fresh (loading) per user.
   useEffect(() => {
@@ -100,33 +98,10 @@ function FaceReview({ user, idSubmission, onReviewed }) {
     return () => { active = false; };
   }, [user.uid]);
 
-  const review = async (approve) => {
-    const verb = approve ? "approve" : "reject";
-    if (!approve && !note.trim()) {
-      setReviewError("Add a short reason before rejecting.");
-      return;
-    }
-    if (!window.confirm(`${approve ? "Approve" : "Reject"} this user's identity? This ${approve ? "unlocks" : "keeps locked"} blood requests and donor features.`)) return;
-    setBusy(true);
-    setReviewError("");
-    try {
-      await reviewFaceVerification(user.uid, approve, currentUser, note);
-      setNote("");
-      onReviewed();
-    } catch (err) {
-      setReviewError(err.message || `Could not ${verb} this user.`);
-    } finally {
-      setBusy(false);
-    }
-  };
-
   const threshold = face.threshold;
   const score = face.score;
   // Attempts are newest first; the first with a stored selfie is the latest one.
   const latestReviewSelfie = attempts.find((attempt) => attempt.selfieImageUrl);
-  const canApprove = state !== "verified";
-  const canReject = state === "needs_review" || state === "not_started" ||
-    (state === "verified" && face.method === "admin_review");
 
   return (
     <section className="bg-white border rounded-2xl p-5 space-y-4">
@@ -144,10 +119,18 @@ function FaceReview({ user, idSubmission, onReviewed }) {
         {face.reviewedAt && <Info label="Reviewed by" value={`${face.reviewedByName || face.reviewedBy} on ${formatDate(face.reviewedAt)}`} />}
         {face.reviewNote && <Info label="Review note" value={face.reviewNote} />}
         <Info label="ID on file" value={idSubmission?.submitted ? "Yes" : "No"} />
+        <Info label="ID vs profile" value={identityCheckLabel(idSubmission?.data?.identityCheck?.result)} />
+        <Info label="ID number" value={idSubmission?.data?.identityCheck?.idNumber || idSubmission?.data?.idNumber || (idSubmission?.data?.identityCheck?.idNumberRead === false ? "Could not be read from the ID" : null)} />
       </div>
+      {idSubmission?.data?.identityCheck && idSubmission.data.identityCheck.passed !== true && (
+        <p role="alert" className="rounded-lg border border-amber-200 bg-amber-50 p-2 text-xs text-amber-900">
+          The backend could not confirm that this ID belongs to the user ({identityCheckLabel(idSubmission.data.identityCheck.result).toLowerCase()}).
+          Compare the ID with the profile name and date of birth before approving.
+        </p>
+      )}
       <p className="text-xs text-gray-500">
         Scores come from the backend comparing the user's selfie with the front photo of their saved ID. The app cannot set them.
-        Selfies that did not pass are kept for this review and are visible only to PRC admins.
+        Selfies that did not pass are kept so PRC admins can view them. Verification is automatic.
       </p>
       <PhotoComparison
         selfieUrl={face.selfieImageUrl || latestReviewSelfie?.selfieImageUrl}
@@ -186,33 +169,8 @@ function FaceReview({ user, idSubmission, onReviewed }) {
               </table>
             </div>
           )}
-        <p className="text-xs text-gray-500 mt-2">Users get 5 counted attempts per day (Philippine time). Server errors and ID problems are not counted.</p>
+        <p className="text-xs text-gray-500 mt-2">After 3 failed face attempts (no match, or no face in the selfie) face verification is locked for 24 hours; a passed ID stays valid. ID checks have their own limit: 3 unsuccessful checks (unreadable or mismatched ID) lock ID verification for 24 hours. Server errors are not counted, and neither limit affects the other.</p>
       </div>
-
-      {(canApprove || canReject) && (
-        <div className="border-t pt-4 space-y-3">
-          <h3 className="font-semibold text-sm">PRC review</h3>
-          <textarea value={note} onChange={(event) => setNote(event.target.value)} rows={2} maxLength={300}
-            placeholder="Note (required to reject), e.g. confirmed identity by phone"
-            className="w-full border rounded-lg p-2 text-sm" />
-          {reviewError && <p role="alert" className="text-sm text-red-700">{reviewError}</p>}
-          <div className="flex flex-wrap gap-2">
-            {canApprove && (
-              <button type="button" disabled={busy || !idSubmission?.submitted} onClick={() => review(true)}
-                className="rounded-lg bg-emerald-700 px-3 py-2 text-sm font-bold text-white disabled:opacity-50">
-                {busy ? "Saving..." : "Approve identity"}
-              </button>
-            )}
-            {canReject && (
-              <button type="button" disabled={busy} onClick={() => review(false)}
-                className="rounded-lg border border-red-200 px-3 py-2 text-sm font-semibold text-red-700 disabled:opacity-50">
-                Reject
-              </button>
-            )}
-          </div>
-          {canApprove && !idSubmission?.submitted && <p className="text-xs text-gray-500">The user must upload a valid ID before PRC can approve them.</p>}
-        </div>
-      )}
     </section>
   );
 }
@@ -332,9 +290,7 @@ export default function UsersPage() {
   const filteredUsers = useMemo(() => {
     const term = search.toLowerCase().trim();
     return users.filter((user) =>
-      (filter === "all" || faceReviewState(user) === filter) &&
-      [user.fullName, user.name, user.email, user.uid, user.phoneNumber]
-        .some((value) => String(value ?? "").toLowerCase().includes(term))
+      (filter === "all" || faceReviewState(user) === filter) && userMatchesSearch(user, term)
     );
   }, [users, search, filter]);
 
@@ -351,12 +307,6 @@ export default function UsersPage() {
     } finally {
       setDetailLoading(false);
     }
-  };
-
-  const refreshSelected = async () => {
-    const people = await loadUsers();
-    const updated = people.find((user) => user.uid === selectedUser?.uid);
-    if (updated) setSelectedUser(updated);
   };
 
   const handleDeleted = (user, result) => {
@@ -380,6 +330,7 @@ export default function UsersPage() {
         <section className="bg-white border rounded-2xl p-5 space-y-4">
           <h2 className="font-bold text-lg">Personal Information</h2>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <Info label="Member ID" value={memberIdLabel(user)} />
             <Info label="Full Name" value={user.fullName || user.name} />
             <Info label="Email" value={user.email} />
             <Info label="Phone" value={user.phoneNumber} />
@@ -401,11 +352,13 @@ export default function UsersPage() {
           <p className="text-xs text-gray-500">ID submission records that photos were provided. It does not mean PRC approved the user's donor application or blood request.</p>
           {idSubmission?.submitted && <p className="text-sm text-gray-600">ID photos are saved for authorized review in donor and blood-request workflows. They are not displayed in this general user directory.</p>}
         </section>
-        <FaceReview key={user.uid} user={user} idSubmission={idSubmission} onReviewed={refreshSelected} />
+        <FaceReview key={user.uid} user={user} idSubmission={idSubmission} />
         <section className="bg-white border rounded-2xl p-5 space-y-3">
           <h2 className="font-bold text-lg">Account Information</h2>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <Info label="User ID" value={user.uid} />
+            <Info label="Registration Year" value={user.registrationYear} />
+            <Info label="Member ID Assigned" value={formatDate(user.memberIdAssignedAt)} />
             <Info label="Account Status" value={user.status || "N/A"} />
             <Info label="Created" value={formatDate(user.createdAt)} />
             <Info label="Last Updated" value={formatDate(user.updatedAt)} />
@@ -419,7 +372,7 @@ export default function UsersPage() {
   return (
     <div className="max-w-6xl mx-auto p-4 sm:p-6 space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div><h1 className="text-2xl font-bold text-gray-900">Registered Users</h1><p className="text-sm text-gray-500">Manage accounts and review identity verification</p></div>
+        <div><h1 className="text-2xl font-bold text-gray-900">Registered Users</h1><p className="text-sm text-gray-500">Manage accounts and view identity verification</p></div>
         <button type="button" onClick={loadUsers} disabled={loading} className="inline-flex items-center gap-2 border rounded-lg px-3 py-2 text-sm hover:bg-gray-50 disabled:opacity-50"><LuRefreshCw /> Refresh</button>
       </div>
       {notice && (
@@ -436,13 +389,13 @@ export default function UsersPage() {
           </button>
         ))}
       </div>
-      <div className="bg-white border rounded-xl p-3 flex items-center gap-2"><LuSearch className="text-gray-400" /><input className="w-full outline-none text-sm" placeholder="Search by name, email, phone or UID" value={search} onChange={(event) => setSearch(event.target.value)} /></div>
+      <div className="bg-white border rounded-xl p-3 flex items-center gap-2"><LuSearch className="text-gray-400" /><input className="w-full outline-none text-sm" placeholder="Search by Member ID, name, email, phone or UID" value={search} onChange={(event) => setSearch(event.target.value)} /></div>
       {error && <p role="alert" className="text-sm text-red-700 bg-red-50 rounded-lg p-3">{error}</p>}
       {loading ? <p className="text-sm text-gray-500">Loading users...</p> : (
         <div className="bg-white border rounded-2xl overflow-hidden">
           {filteredUsers.length === 0 ? <p className="p-6 text-sm text-gray-500">No users found.</p> : filteredUsers.map((user) => (
             <button type="button" key={user.uid} onClick={() => openUser(user)} className="w-full text-left p-4 border-b last:border-b-0 hover:bg-gray-50 flex items-center justify-between gap-4">
-              <div className="min-w-0"><p className="font-semibold text-gray-900 truncate">{user.fullName || user.name || "Unnamed user"}</p><p className="text-xs text-gray-500 truncate">{user.email || user.uid}</p></div>
+              <div className="min-w-0"><p className="font-semibold text-gray-900 truncate">{user.fullName || user.name || "Unnamed user"}</p><p className="text-xs text-gray-500 truncate"><span className="font-mono text-gray-700">{memberIdLabel(user)}</span> · {user.email || user.uid}</p></div>
               <div className="flex items-center gap-3 shrink-0"><StateBadge user={user} /><span className="text-xs text-red-700 font-medium">View profile →</span></div>
             </button>
           ))}

@@ -11,13 +11,15 @@ import DashboardPage from '../features/dashboard/DashboardPage';
 
 // Blood Requests
 import ParentBloodRequestsManager from '../features/requests/ParentBloodRequestsManager';
-import ArchivedRequests from '../pages/ArchivedRequests';
+import RequestPage from '../features/requests/RequestPage';
 
 // Donor Management
 import PendingDonorsPage from '../features/donors/PendingDonorsPage';
+import DonorApplicationPage from '../features/donors/DonorApplicationPage';
 import DonorAppointmentsPage from '../features/donors/DonorAppointmentsPage';
 import DonorScreeningPage from '../features/donors/DonorScreeningPage';
-import DonorsPage from '../features/donors/DonorsPage';
+import DonationsPage from '../features/donors/DonationsPage';
+import DonorRecordsPage from '../features/donors/DonorRecordsPage';
 import ArchivedDonors from '../pages/ArchivedDonors';
 
 // Users
@@ -57,15 +59,27 @@ const AppRoutes = () => {
             element={<ParentBloodRequestsManager />}
           />
 
+          {/* Archived requests are a tab of the list now. */}
           <Route
             path="/blood-requests/archive"
-            element={<ArchivedRequests />}
+            element={<Navigate to="/blood-requests?tab=archived" replace />}
+          />
+
+          {/* One request on its own page. */}
+          <Route
+            path="/blood-requests/:requestId"
+            element={<RequestPage />}
           />
 
           {/* Donor Management */}
           <Route
             path="/donors"
             element={<PendingDonorsPage />}
+          />
+
+          <Route
+            path="/donors/applications/:donorId"
+            element={<DonorApplicationPage />}
           />
 
           <Route
@@ -79,8 +93,13 @@ const AppRoutes = () => {
           />
 
           <Route
+            path="/donors/donations"
+            element={<DonationsPage />}
+          />
+
+          <Route
             path="/donors/active"
-            element={<DonorsPage />}
+            element={<DonorRecordsPage />}
           />
 
           <Route

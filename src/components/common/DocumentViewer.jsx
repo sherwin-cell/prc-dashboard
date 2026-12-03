@@ -73,14 +73,15 @@ function InlineFile({ doc, height }) {
  * compare them with the typed fields without leaving the page. Files are
  * fetched through the backend as the signed-in admin; nothing is public.
  *
- * documents: [{ id, label, type: "pdf" | "image", value }]
+ * documents: [{ id, label, type: "pdf" | "image", value, primary? }]
+ * The primary document (the BRF) is shown large in split view.
  */
 export default function DocumentViewer({ documents }) {
   const [activeId, setActiveId] = useState(documents.find((d) => d.value)?.id ?? documents[0]?.id);
   const [split, setSplit] = useState(false);
   const active = documents.find((d) => d.id === activeId) || documents[0];
-  const pdf = documents.find((d) => d.type === "pdf");
-  const images = documents.filter((d) => d.type === "image");
+  const primary = documents.find((d) => d.primary);
+  const others = documents.filter((d) => d !== primary);
 
   return (
     <section className="rounded-2xl border border-gray-200 bg-white p-3 shadow-xs" aria-label="Submitted documents">
@@ -125,9 +126,9 @@ export default function DocumentViewer({ documents }) {
 
       {split ? (
         <div className="space-y-2">
-          {pdf && <InlineFile doc={pdf} height="h-[420px]" />}
+          {primary && <InlineFile doc={primary} height="h-[420px]" />}
           <div className="grid grid-cols-2 gap-2">
-            {images.map((d) => (
+            {others.map((d) => (
               <div key={d.id}>
                 <p className="mb-1 text-[10px] font-bold uppercase tracking-wider text-gray-500">{d.label}</p>
                 <InlineFile doc={d} height="h-44" />

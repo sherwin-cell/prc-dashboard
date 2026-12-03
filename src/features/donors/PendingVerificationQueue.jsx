@@ -9,7 +9,7 @@ const hasBothIdPhotos = (submission) =>
   Boolean(submission?.frontIdImageUrl?.trim?.() && submission?.backIdImageUrl?.trim?.());
 
 function QueueItem({ item, submission, adminUser, onDone }) {
-  const [mode, setMode] = useState(null); // "verify" | "decline"
+  const [mode, setMode] = useState(null); // "approve" | "decline"
   const [reason, setReason] = useState("");
   const [reapply, setReapply] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -28,7 +28,7 @@ function QueueItem({ item, submission, adminUser, onDone }) {
       setError(result.error || "Could not update the application.");
       return;
     }
-    onDone(status === "approved" ? `${item.name} was verified and approved. Next: schedule their appointment.` : `${item.name}'s application was declined.`);
+    onDone(status === "approved" ? `${item.name}'s application was approved. Next: schedule their appointment.` : `${item.name}'s application was declined.`);
   };
 
   return (
@@ -93,12 +93,12 @@ function QueueItem({ item, submission, adminUser, onDone }) {
         {mode === null && (
           <>
             <button
-              onClick={() => setMode("verify")}
+              onClick={() => setMode("approve")}
               disabled={!hasId}
               title={hasId ? "Approve this donor application" : "No complete ID on file"}
               className="inline-flex flex-1 items-center justify-center gap-1 rounded-lg bg-emerald-600 px-2 py-1.5 text-[11px] font-semibold text-white hover:bg-emerald-700 disabled:opacity-40"
             >
-              <LuCheck size={13} /> Verify
+              <LuCheck size={13} /> Approve
             </button>
             <button
               onClick={() => setMode("decline")}
@@ -108,13 +108,13 @@ function QueueItem({ item, submission, adminUser, onDone }) {
             </button>
           </>
         )}
-        {mode === "verify" && (
+        {mode === "approve" && (
           <button
             onClick={() => submit("approved")}
             disabled={busy}
             className="flex-1 rounded-lg bg-emerald-600 px-2 py-1.5 text-[11px] font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
           >
-            {busy ? "Approving..." : "Confirm: ID matches, approve application"}
+            {busy ? "Approving..." : "Confirm approval"}
           </button>
         )}
         {mode === "decline" && (
@@ -138,19 +138,21 @@ function QueueItem({ item, submission, adminUser, onDone }) {
 
 /**
  * Donor applications waiting for PRC: the applicant's ID photos (private
- * files, shown through signed links) with Verify (approve) and Decline.
+ * files, shown through signed links) with Approve and Decline. Identity is
+ * verified automatically by the backend; this queue decides only the donor
+ * application.
  */
 export default function PendingVerificationQueue({ items, submissions, adminUser, onDone }) {
   return (
     <section className="rounded-2xl border border-gray-200 bg-[#F8F9FB] p-4">
       <div className="mb-3 flex items-center justify-between gap-2">
         <h2 className="text-[11px] font-bold uppercase tracking-wider text-gray-500">
-          Pending verification <span className="ml-1 rounded-full bg-amber-100 px-1.5 text-amber-800">{items.length}</span>
+          Pending applications <span className="ml-1 rounded-full bg-amber-100 px-1.5 text-amber-800">{items.length}</span>
         </h2>
         <Link to="/donors" className="text-[11px] font-semibold text-[#D91E2A] hover:underline">Full review</Link>
       </div>
       {items.length === 0 ? (
-        <p className="py-6 text-center text-xs text-gray-400">No applications are waiting for verification.</p>
+        <p className="py-6 text-center text-xs text-gray-400">No applications are waiting for review.</p>
       ) : (
         <ul className="max-h-[520px] space-y-2.5 overflow-y-auto pr-1">
           {items.map((item) => (

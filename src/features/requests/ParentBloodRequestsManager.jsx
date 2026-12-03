@@ -1,10 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import { Navigate, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { collection, onSnapshot, orderBy, query } from "firebase/firestore";
-import { LuDownload, LuMaximize2, LuMinimize2, LuX } from "react-icons/lu";
+import { LuDownload } from "react-icons/lu";
 import { db } from "../../firebase/config";
 import BloodRequestsPage from "./BloodRequestsPage";
-import BloodRequestDetail from "./BloodRequestDetail";
 import RequestKpis from "./RequestKpis";
 import {
   QUEUE_TABS,
@@ -15,7 +14,7 @@ import {
   requestsCsv,
   showsUrgency,
   sortRequests,
-  urgencyOf,
+  matchesUrgencyFilter,
   userNameOf,
 } from "./requestQueue";
 import { useUserProfiles } from "../../hooks/useDocsById";
@@ -34,9 +33,10 @@ function downloadCsv(text) {
 }
 
 /**
- * Blood Requests: KPI cards, the filterable table (left) and the selected
- * request's inspector drawer (right). Filters and the selection are kept in
- * the URL so a view can be linked to and survives reloads.
+ * Blood Requests: KPI cards and the filterable table, grouped by workflow
+ * status. Opening a row goes to the request's own page
+ * (/blood-requests/:id); the filters stay in the URL, so "All blood
+ * requests" on that page comes back to the same view.
  */
 const ParentBloodRequestsManager = () => {
   const [params, setParams] = useSearchParams();
@@ -47,12 +47,14 @@ const ParentBloodRequestsManager = () => {
     municipality: params.get(PARAM.municipality) || "",
     urgency: params.get(PARAM.urgency) || "",
   };
-  const selectedId = params.get(PARAM.selected);
+  // Older links opened the request in a side panel (?request=<id>).
+  const legacySelected = params.get(PARAM.selected);
+  const location = useLocation();
+  const navigate = useNavigate();
 
   const [requests, setRequests] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-  const [expanded, setExpanded] = useState(false);
 
   // Live, so approvals, PRC stock notices and cancellations from the app
   // move requests between tabs and KPIs without a reload.
@@ -93,7 +95,7 @@ const ParentBloodRequestsManager = () => {
       ({ request, requesterName, municipality }) =>
         (!filters.bloodType || request.bloodType === filters.bloodType) &&
         (!filters.municipality || municipality.toLowerCase() === filters.municipality.toLowerCase()) &&
-        (!filters.urgency || (showsUrgency(request) && urgencyOf(request).level === filters.urgency)) &&
+        (!filters.urgency || (showsUrgency(request) && matchesUrgencyFilter(request, filters.urgency))) &&
         matchesSearch(request, filters.search, requesterName)
     );
 
@@ -103,8 +105,6 @@ const ParentBloodRequestsManager = () => {
     counts[tab] = (counts[tab] || 0) + 1;
   }
   const rows = filters.tab === "all" ? filtered : filtered.filter((row) => queueTabOf(row.request) === filters.tab);
-
-  const selected = requests.find((r) => r.id === selectedId) || null;
 
   const update = (changes) =>
     setParams(
@@ -122,18 +122,18 @@ const ParentBloodRequestsManager = () => {
   const onFilter = (changes) => update(changes);
   // A KPI card resets the other quick filters so its number matches the table.
   const onPick = ({ tab, urgency = "" }) => update({ tab, urgency, bloodType: "", municipality: "" });
-  const close = () => {
-    setExpanded(false);
-    update({ selected: null });
-  };
+  const open = (id) => navigate(`/blood-requests/${id}`, { state: { from: location.search } });
+
+  if (legacySelected) return <Navigate to={`/blood-requests/${legacySelected}`} replace />;
 
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <p className="text-[11px] font-bold uppercase tracking-[0.16em] text-[#D91E2A]">Operations</p>
-          <h1 className="mt-1 text-2xl font-extrabold text-gray-900">Blood Requests</h1>
-          <p className="mt-1 text-sm text-gray-500">Review, match, and fulfill blood requests across Sorsogon.</p>
+          <h1 className="text-2xl font-extrabold text-gray-900">Blood Requests</h1>
+          <p className="mt-1 text-sm text-gray-600">
+            Each tab is a step of the request workflow. Open a request to see its next step.
+          </p>
         </div>
         <button
           onClick={() => downloadCsv(requestsCsv(rows))}
@@ -147,57 +147,8 @@ const ParentBloodRequestsManager = () => {
 
       <RequestKpis kpis={kpis} loading={loading} onPick={onPick} />
 
-      <div className="flex items-start gap-5">
-        {!(selected && expanded) && (
-          <div className={`min-w-0 ${selected ? "hidden lg:block lg:w-[65%]" : "w-full"}`}>
-            <BloodRequestsPage
-              rows={rows}
-              counts={counts}
-              filters={filters}
-              onFilter={onFilter}
-              selectedId={selectedId}
-              onSelect={(id) => update({ selected: id })}
-              loading={loading}
-              error={error}
-              compact={Boolean(selected)}
-            />
-          </div>
-        )}
+      <BloodRequestsPage rows={rows} counts={counts} filters={filters} onFilter={onFilter} onSelect={open} loading={loading} error={error} />
 
-        {selected && (
-          <aside
-            aria-label="Request inspector"
-            className={`sticky top-20 flex h-[calc(100vh-7rem)] min-w-0 flex-col overflow-hidden rounded-2xl border border-gray-200 bg-[#F8F9FB] shadow-lg ${
-              expanded ? "w-full" : "w-full lg:w-[35%]"
-            }`}
-          >
-            <div className="flex items-center justify-between gap-2 border-b border-gray-200 bg-white px-4 py-2">
-              <p className="text-[10px] font-bold uppercase tracking-[0.14em] text-gray-400">Request inspector</p>
-              <div className="flex items-center gap-1">
-                <button
-                  onClick={() => setExpanded((e) => !e)}
-                  title={expanded ? "Back to the table" : "Full review (documents side by side)"}
-                  className="hidden rounded-lg p-1.5 text-gray-500 hover:bg-gray-100 hover:text-gray-900 lg:inline-flex"
-                >
-                  {expanded ? <LuMinimize2 size={15} /> : <LuMaximize2 size={15} />}
-                </button>
-                <button onClick={close} title="Close" className="rounded-lg p-1.5 text-gray-500 hover:bg-gray-100 hover:text-gray-900">
-                  <LuX size={16} />
-                </button>
-              </div>
-            </div>
-            <div className="min-h-0 flex-1">
-              <BloodRequestDetail
-                key={selected.id}
-                request={selected}
-                requester={profileOf(selected) || null}
-                wide={expanded}
-                onBack={close}
-              />
-            </div>
-          </aside>
-        )}
-      </div>
     </div>
   );
 };

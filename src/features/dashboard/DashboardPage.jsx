@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import { collection, getDocs } from 'firebase/firestore';
+import { patientNameOf } from '../requests/requestQueue';
 import { db } from '../../firebase/config';
 import { useAuth } from '../../context/useAuth';
 import {
@@ -245,7 +246,7 @@ const DashboardPage = () => {
     {
       key: 'face',
       count: stats.faceReviews,
-      label: 'identity check(s) need manual review',
+      label: 'account(s) with a failed face match',
       to: '/users',
       icon: LuScanFace,
       tone: 'text-violet-700 bg-violet-50',
@@ -368,7 +369,7 @@ const DashboardPage = () => {
                     </span>
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-2">
-                        <p className="text-sm font-bold text-gray-900 truncate">{req.patientName || 'Unnamed patient'}</p>
+                        <p className="text-sm font-bold text-gray-900 truncate">{patientNameOf(req) || 'Unnamed patient'}</p>
                         {isUrgent(req) && (
                           <span className="shrink-0 text-[9px] font-black uppercase tracking-wide px-1.5 py-0.5 rounded bg-red-600 text-white">
                             Urgent

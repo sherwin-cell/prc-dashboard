@@ -41,23 +41,16 @@ describe("donor codes", () => {
   });
 });
 
-describe("nextMatchStatus (outstanding units after PRC stock)", () => {
-  it("matches when confirmed donors cover the outstanding units", () => {
-    expect(nextMatchStatus("active", 1, 1)).toBe("matched");
-    expect(nextMatchStatus("approved", 2, 2)).toBe("matched");
+describe("nextMatchStatus (workflow statuses only)", () => {
+  it("never moves an approved request to matched, whatever the coverage", () => {
+    expect(nextMatchStatus("approved", 2, 2)).toBeNull();
+    expect(nextMatchStatus("approved", 0, 2)).toBeNull();
   });
 
-  it("stays open while donors are still needed", () => {
-    expect(nextMatchStatus("active", 1, 2)).toBeNull();
-  });
-
-  it("is not matched by donors when PRC stock covers everything", () => {
-    expect(nextMatchStatus("active", 0, 0)).toBeNull();
-  });
-
-  it("reopens a matched request when a confirmed donor drops out", () => {
-    expect(nextMatchStatus("matched", 0, 1)).toBe("active");
-    expect(nextMatchStatus("matched", 1, 1)).toBeNull();
+  it("moves the legacy values active and matched to approved", () => {
+    expect(nextMatchStatus("active", 1, 1)).toBe("approved");
+    expect(nextMatchStatus("matched", 0, 1)).toBe("approved");
+    expect(nextMatchStatus("matched", 1, 1)).toBe("approved");
   });
 
   it("ignores closed requests", () => {
@@ -141,9 +134,10 @@ describe("reconcileMatchedStatus uses outstanding units", () => {
 
     const result = await reconcileMatchedStatus("r1", ADMIN);
 
-    expect(result).toMatchObject({ success: true, changed: true, status: "matched" });
-    expect(fake.store.read(REQ).status).toBe("matched");
-    expect(fake.store.read("request_summaries/r1").status).toBe("matched");
+    // Workflow statuses: covered by donors is progress, not "matched".
+    expect(result).toMatchObject({ success: true, status: "approved", coversAll: true });
+    expect(fake.store.read(REQ).status).toBe("approved");
+    expect(fake.store.read("request_summaries/r1").acceptingOffers).toBe(false);
   });
 
   it("without the reservation the same donor does not complete it", async () => {
@@ -152,7 +146,8 @@ describe("reconcileMatchedStatus uses outstanding units", () => {
 
     const result = await reconcileMatchedStatus("r1", ADMIN);
 
-    expect(result.changed).toBe(false);
-    expect(fake.store.read(REQ).status).toBe("active");
+    expect(result.coversAll).toBe(false);
+    expect(fake.store.read(REQ).status).toBe("approved");
+    expect(fake.store.read("request_summaries/r1").acceptingOffers).toBe(true);
   });
 });

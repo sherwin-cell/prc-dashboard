@@ -8,7 +8,9 @@ import {
   isOfferConfirmed,
   pendingCancellationOf,
   releasedUnitsOf,
+  requestStatusLabel,
   reservedUnitsOf,
+  statusBeforeCancellationOf,
 } from "../../constants/statuses";
 import {
   approveCancellation,
@@ -81,19 +83,23 @@ export default function CancellationReview({ request, onDone }) {
         <LuBan size={16} /> The requester asked to cancel this request
       </h3>
       <p className="mt-1 text-amber-900">
-        Requested {formatDate(pending.requestedAt, true)}. PRC review is needed because:
+        Requested {formatDate(pending.requestedAt, true)}. Every cancellation needs PRC's review.
+        {reasons.length > 0 ? " PRC has already committed:" : " Nothing is committed to this request yet."}
       </p>
-      <ul className="mt-1 list-disc pl-5">
-        {reasons.map((r) => (
-          <li key={r}>{cancellationReviewLabel(r)}</li>
-        ))}
-      </ul>
+      {reasons.length > 0 && (
+        <ul className="mt-1 list-disc pl-5">
+          {reasons.map((r) => (
+            <li key={r}>{cancellationReviewLabel(r)}</li>
+          ))}
+        </ul>
+      )}
       <blockquote className="mt-2 rounded-xl bg-white/70 p-3 text-gray-800">
         <span className="block text-[10px] font-bold uppercase tracking-wider text-gray-500">Requester's reason</span>
         {pending.reason}
       </blockquote>
       <p className="mt-2 text-amber-900">
-        The request stays open to donors until PRC decides.
+        While PRC reviews, the request shows "Cancellation requested": donors cannot see or respond to it, and
+        offer approvals, PRC stock and fulfillment wait for your decision. You can still decline waiting offers.
       </p>
 
       {!mode && (
@@ -141,7 +147,10 @@ export default function CancellationReview({ request, onDone }) {
               )}
             </div>
           ) : (
-            <p className="font-bold text-gray-900">Keep the request open and tell the requester why.</p>
+            <p className="font-bold text-gray-900">
+              Keep the request open: it returns to "{requestStatusLabel(statusBeforeCancellationOf(request) || request.status)}",
+              donors see it again, and the requester is told why.
+            </p>
           )}
           <label className="block font-semibold text-gray-800" htmlFor="cancellation-note">
             {mode === "approve" ? "Note (optional)" : "Note for the requester"}

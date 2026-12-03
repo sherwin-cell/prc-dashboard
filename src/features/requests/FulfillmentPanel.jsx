@@ -111,7 +111,7 @@ const TITLES = {
   [LogType.extended]: `Extend pickup by ${PICKUP_EXTENSION_HOURS} hours`,
 };
 
-const NEEDS_REASON = [LogType.deallocated, LogType.markedUnusable, LogType.reassessed, LogType.returnedToStock, LogType.extended];
+const NEEDS_REASON = [LogType.deallocated, LogType.markedUnusable, LogType.reassessed, LogType.returnedToStock, LogType.extended, LogType.unready];
 
 function Num({ label, value, onChange, max, hint }) {
   return (
@@ -166,8 +166,14 @@ function ActionDialog({ type, offerId, request, offers, codeOf, onClose, onDone 
     instructions: pickup?.instructions || (donorRows.length === 0 ? request.prcStock?.pickupInstructions || "" : ""),
     reason: "",
     note: "",
+    // Mark no longer ready: the requester did not show up (they are told).
+    noShow: false,
   }));
   const set = (patch) => setFields((f) => ({ ...f, ...patch }));
+  // Ready for pickup per unit: warn when some units are still to come.
+  const markedNow = (Number(fields.fromStock) || 0) + Object.values(fields.donor).reduce((sum, n) => sum + (Number(n) || 0), 0);
+  const othersAfter = Math.max(0, q.remaining - q.readyTotal - markedNow);
+  const partialReady = markedNow > 0 && othersAfter > 0;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
@@ -187,7 +193,7 @@ function ActionDialog({ type, offerId, request, offers, codeOf, onClose, onDone 
       case LogType.released:
         return { type, fromStock: fields.fromStock || 0, donorUnits, note: fields.note };
       case LogType.unready:
-        return { type, fromStock: fields.fromStock || 0, donorUnits };
+        return { type, fromStock: fields.fromStock || 0, donorUnits, noShow: fields.noShow, reason: fields.reason };
       case LogType.markedUnusable:
         return { type, offerId, units: fields.units, from: fields.from, reason: fields.reason };
       case LogType.reassessed:
@@ -322,6 +328,31 @@ function ActionDialog({ type, offerId, request, offers, codeOf, onClose, onDone 
                   : "Nothing is ready for pickup."}
               </p>
             )}
+          </div>
+        )}
+
+        {type === LogType.unready && (
+          <label className="flex items-start gap-2 rounded-xl border border-gray-200 bg-gray-50 p-3 text-xs font-semibold text-gray-800" data-testid="unready-no-show">
+            <input type="checkbox" checked={fields.noShow} onChange={(e) => set({ noShow: e.target.checked })} className="mt-0.5 accent-rose-600" />
+            <span>
+              The requester did not show up to pick it up
+              <span className="block font-normal text-gray-600">
+                They are notified that the blood is no longer ready and to wait for a new Ready for Pickup notice. Leave
+                unticked for a correction PRC handles itself (no notification).
+              </span>
+            </span>
+          </label>
+        )}
+
+        {type === LogType.ready && partialReady && (
+          <div className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950" data-testid="partial-ready-warning">
+            <p className="font-bold">
+              Partial ready: {unitsText(markedNow)} now, {unitsText(othersAfter)} of {q.N} still to come
+            </p>
+            <p className="mt-1">
+              The requester can pick up these units now and is told the other {unitsText(othersAfter)} {othersAfter === 1 ? "is" : "are"} still
+              being arranged. If they should collect everything at once, cancel and wait until all units are ready.
+            </p>
           </div>
         )}
 
@@ -502,7 +533,7 @@ export default function FulfillmentPanel({ request, onNotice }) {
       <dl className="grid grid-cols-3 gap-px overflow-hidden rounded-xl border border-gray-200 bg-gray-200">
         <Stat label="Requested" value={q.N} />
         <Stat label="Released" value={q.released} note={`stock ${q.Rs} · donors ${q.Rd}`} tone="text-emerald-700" />
-        <Stat label="Remaining" value={q.remaining} />
+        <Stat label="Not yet released" value={q.remaining} note="Requested minus released" />
         <Stat label="Ready now" value={q.readyTotal} note={`stock ${q.readyStock} · donors ${q.readyDonor}`} tone="text-teal-700" />
         <Stat label="Reserved at PRC" value={q.S} tone="text-violet-700" />
         <Stat label="Needed from donors" value={q.stillNeeded} note={`${q.coverage} covered by donors`} tone={q.stillNeeded ? "text-amber-700" : "text-gray-900"} />

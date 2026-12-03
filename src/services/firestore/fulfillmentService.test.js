@@ -48,18 +48,18 @@ describe("worked example end to end (N = 3: 1 PRC stock unit, 2 donors, one unus
     expect(r.fulfillment).toEqual({ releasedFromStock: 1, releasedFromDonors: 0 });
     expect(r.prcStock.reservedUnits).toBe(0);
     expect(r.pickup).toBe(undefined); // nothing ready any more
-    expect(r.status).toBe("matched"); // 2 collected offers expected to cover the rest
+    expect(r.status).toBe("approved"); // 2 collected offers cover the rest (progress, not a status)
 
     await act({ type: LogType.assessed, offerId: "a", usableUnits: 1, unusableUnits: 0, allocatedUnits: 1 });
     await act({ type: LogType.assessed, offerId: "b", usableUnits: 0, unusableUnits: 1, allocatedUnits: 0 });
-    expect(read().status).toBe("active"); // B not usable: reopens to donors
-    expect(fake.store.read(SUM)).toMatchObject({ status: "active", outstandingUnits: 2, acceptingOffers: true });
+    expect(read().status).toBe("approved"); // B not usable: open to donors again
+    expect(fake.store.read(SUM)).toMatchObject({ status: "approved", outstandingUnits: 2, acceptingOffers: true });
 
     await act({ type: LogType.ready, donorUnits: [{ offerId: "a", units: 1 }], instructions: "Blood bank desk" });
     await act({ type: LogType.released, donorUnits: [{ offerId: "a", units: 1 }] });
     r = read();
     expect(quantities(r, offersOf())).toMatchObject({ released: 2, remaining: 1, outstanding: 1, stillNeeded: 1 });
-    expect(r.status).toBe("active");
+    expect(r.status).toBe("approved");
     expect(r.fulfillmentRevision).toBe(6);
     expect(r.fulfillmentLog.map((e) => e.type)).toEqual(["ready", "released", "assessed", "assessed", "ready", "released"]);
     expect(new Set(r.fulfillmentLog.map((e) => e.id)).size).toBe(6);
@@ -128,7 +128,7 @@ describe("limits: nothing is released or readied twice", () => {
     await act({ type: LogType.markedUnusable, offerId: "a", units: 1, from: "ready", reason: "Failed screening" });
     const r = read();
     expect(r.donorCollections.a).toMatchObject({ usableUnits: 0, unusableUnits: 1, allocatedUnits: 0, readyUnits: 0 });
-    expect(r.status).toBe("active");
+    expect(r.status).toBe("approved");
     expect(fake.store.read(SUM).acceptingOffers).toBe(true);
   });
 
@@ -196,13 +196,49 @@ describe("completing", () => {
     expect(verifyLedger(r)).toEqual([]);
   });
 
-  it("Mark fulfilled with nothing to clear still records the release counts (one entry)", async () => {
+  it("refuses to mark fulfilled before any blood was released (Official Workflow 2.3)", async () => {
     seed({ status: "matched" });
-    await markRequestFulfilled("r1", ADMIN, { expectedRevision: 0 });
+    const result = await markRequestFulfilled("r1", ADMIN, { expectedRevision: 0 });
+    expect(result.success).toBe(false);
+    expect(result.error).toMatch(/No units have been released yet/);
     const r = read();
-    expect(r.fulfillment).toEqual({ releasedFromStock: 0, releasedFromDonors: 0 });
-    expect(r.fulfillmentRevision).toBe(1);
-    expect(r.fulfillmentLog).toHaveLength(1);
+    expect(r.status).toBe("matched");
+    expect(r.fulfillmentLog ?? []).toHaveLength(0);
+  });
+
+  it("closes as partially fulfilled after a partial release, recording the counts (one entry)", async () => {
+    seed({ status: "active", prcStock: { reservedUnits: 1 } });
+    await act({ type: LogType.ready, fromStock: 1, instructions: "Desk" });
+    await act({ type: LogType.released, fromStock: 1 });
+    const before = read();
+    const result = await markRequestFulfilled("r1", ADMIN, { expectedRevision: before.fulfillmentRevision });
+    expect(result.success).toBe(true);
+    const r = read();
+    expect(r.status).toBe("fulfilled");
+    expect(r.fulfillment).toEqual({ releasedFromStock: 1, releasedFromDonors: 0 });
+    expect(r.fulfillmentLog).toHaveLength(before.fulfillmentLog.length + 1);
+  });
+});
+
+describe("no longer ready", () => {
+  it("records a no-show only when PRC ticks it (the backend notifies only then)", async () => {
+    seed({ status: "active", prcStock: { reservedUnits: 2 } });
+    await act({ type: LogType.ready, fromStock: 2, instructions: "Desk" });
+    await act({ type: LogType.unready, fromStock: 1, noShow: true, reason: "Not picked up within 12 hours" });
+    await act({ type: LogType.unready, fromStock: 1, reason: "Marked the wrong unit" });
+    const log = read().fulfillmentLog.filter((e) => e.type === LogType.unready);
+    expect(log.map((e) => e.noShow === true)).toEqual([true, false]);
+    expect(log.map((e) => e.reason)).toEqual(["Not picked up within 12 hours", "Marked the wrong unit"]);
+    expect(read().status).not.toBe("ready_for_pickup");
+  });
+
+  it("refuses to take back readiness without a reason", async () => {
+    seed({ status: "active", prcStock: { reservedUnits: 1 } });
+    await act({ type: LogType.ready, fromStock: 1, instructions: "Desk" });
+    const result = await act({ type: LogType.unready, fromStock: 1, reason: "  " });
+    expect(result.success).toBe(false);
+    expect(result.error).toMatch(/reason the blood is no longer ready/);
+    expect(read().status).toBe("ready_for_pickup");
   });
 });
 
@@ -225,6 +261,28 @@ describe("cancellation approval (Step 3) keeps released units", () => {
     expect(r.fulfillmentLog.at(-1).type).toBe("cleared_by_cancellation");
     expect(verifyLedger(r)).toEqual([]);
   });
+
+  it("W8: also works while the request shows cancellation_requested (ready for pickup before)", async () => {
+    seed({ status: "active", prcStock: { reservedUnits: 1 } }, { a: "donated" });
+    await act({ type: LogType.assessed, offerId: "a", usableUnits: 2, allocatedUnits: 2 });
+    await act({ type: LogType.ready, donorUnits: [{ offerId: "a", units: 2 }], fromStock: 1, instructions: "Desk" });
+    const previousStatus = read().status;
+    expect(previousStatus).toBe("ready_for_pickup");
+    fake.store.seed(REQ, {
+      ...read(),
+      status: "cancellation_requested",
+      cancellationRequest: { status: "pending", reason: "Transferred", requestedBy: "u1", previousStatus },
+    });
+
+    const result = await approveCancellation("r1", ADMIN, "");
+    expect(result.success).toBe(true);
+    const r = read();
+    expect(r.status).toBe("cancelled");
+    expect(r.pickup).toBe(undefined);
+    expect(r.donorCollections.a).toMatchObject({ allocatedUnits: 0, readyUnits: 0 });
+    expect(r.fulfillmentLog.at(-1).type).toBe("cleared_by_cancellation");
+    expect(verifyLedger(r)).toEqual([]);
+  });
 });
 
 describe("reconcile keeps the donor summary in step", () => {
@@ -234,7 +292,21 @@ describe("reconcile keeps the donor summary in step", () => {
     expect(fake.store.read(SUM)).toMatchObject({ outstandingUnits: 1, acceptingOffers: true });
     fake.store.seed(`${REQ}/offers/a`, { status: "approved" });
     await reconcileMatchedStatus("r1", ADMIN);
-    expect(read().status).toBe("matched");
-    expect(fake.store.read(SUM)).toMatchObject({ status: "matched", outstandingUnits: 1, acceptingOffers: false });
+    // Covered by a confirmed donor: still "approved", but no new offers.
+    expect(read().status).toBe("approved");
+    expect(fake.store.read(SUM)).toMatchObject({ status: "approved", outstandingUnits: 1, acceptingOffers: false });
+  });
+});
+
+describe("a donor's chosen donation is marked released", () => {
+  it("releasing its units sets the donation to released", async () => {
+    seed({ status: "approved" }, { a: "donated" });
+    fake.store.seed(`${REQ}/offers/a`, { status: "donated", donorCode: "DNR-a", donationId: "d1_2026-12-08", source: "donation" });
+    fake.store.seed("donations/d1_2026-12-08", { donorId: "d1", availabilityStatus: "assigned", allocatedRequestId: "r1" });
+    await act({ type: LogType.assessed, offerId: "a", usableUnits: 1, unusableUnits: 0, allocatedUnits: 1 });
+    await act({ type: LogType.ready, donorUnits: [{ offerId: "a", units: 1 }], instructions: "Blood bank desk" });
+    expect(fake.store.read("donations/d1_2026-12-08").availabilityStatus).toBe("assigned");
+    expect((await act({ type: LogType.released, donorUnits: [{ offerId: "a", units: 1 }] })).success).toBe(true);
+    expect(fake.store.read("donations/d1_2026-12-08").availabilityStatus).toBe("released");
   });
 });

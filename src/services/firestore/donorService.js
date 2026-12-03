@@ -144,7 +144,7 @@ async function enrichWithUserVerification(donor) {
           ? "submitted"
           : "incomplete",
 
-      // Only the backend or a PRC review sets faceVerified; faceMatchPassed
+      // Only the backend's automatic verification sets faceVerified; faceMatchPassed
       // was reported by old app builds and is not trusted.
       faceVerified: user.faceVerified === true,
     };
@@ -199,6 +199,31 @@ export function subscribeToPendingDonors(
     },
     (error) => {
       console.error("Donor subscription failed:", error);
+      onError?.(error);
+    }
+  );
+}
+
+/**
+ * One donor application, live, with the same user / ID enrichment as the
+ * list: two reads for this donor only. callback(null) when it is gone.
+ */
+export function subscribeToDonorApplication(donorId, callback, onError) {
+  let latest = 0;
+  return onSnapshot(
+    doc(db, "donors", donorId),
+    async (snapshot) => {
+      const run = ++latest;
+      try {
+        const donor = snapshot.exists() ? await enrichWithUserVerification(normalizeDonor(snapshot)) : null;
+        if (run === latest) callback(donor); // ignore an older, slower snapshot
+      } catch (error) {
+        console.error("Could not load the donor application:", error);
+        onError?.(error);
+      }
+    },
+    (error) => {
+      console.error("Donor application subscription failed:", error);
       onError?.(error);
     }
   );

@@ -59,12 +59,28 @@ export function createFakeFirestore() {
         commit: async () => ops.forEach((op) => op()),
       };
     },
+    // query(collection, where(...), ...): only "==" and "in" filters,
+    // on top-level or dotted fields.
+    where: (field, op, value) => ({ __where: { field, op, value } }),
+    query: (ref, ...filters) => ({ path: ref.path, filters: filters.filter((f) => f && f.__where).map((f) => f.__where) }),
     getDocs: async (ref) => {
       const prefix = `${ref.path}/`;
-      const children = [...docs.keys()].filter(
-        (p) => p.startsWith(prefix) && !p.slice(prefix.length).includes("/")
-      );
+      const read = (data, field) => field.split(".").reduce((v, k) => (v == null ? undefined : v[k]), data);
+      const children = [...docs.keys()]
+        .filter((p) => p.startsWith(prefix) && !p.slice(prefix.length).includes("/"))
+        .filter((p) =>
+          (ref.filters || []).every(({ field, op, value }) => {
+            const v = read(docs.get(p), field);
+            return op === "in" ? value.includes(v) : v === value;
+          })
+        );
       return { docs: children.map(snapshot), size: children.length };
+    },
+    deleteDoc: async (ref) => {
+      docs.delete(ref.path);
+    },
+    setDoc: async (ref, data) => {
+      docs.set(ref.path, { ...data });
     },
     runTransaction: async (_db, fn) => {
       // Lets a test change data between a service's pre-reads and its transaction.

@@ -25,8 +25,10 @@ import {
   isRequestOpen,
   offerStatusLabel,
   pendingCancellationOf,
+  releasedUnitsOf,
   requestStatusLabel,
   reservedUnitsOf,
+  statusBeforeCancellationOf,
 } from '../../constants/statuses';
 import {
   SETTINGS_PATH,
@@ -36,7 +38,7 @@ import {
   todayPhilippines,
   validateDonationDate,
 } from './donationInterval';
-import { LogType, acceptingOffersFor, quantities } from './fulfillment';
+import { DonorMatchingStatus, LogType, acceptingOffersFor, donorFacingUnits, quantities } from './fulfillment';
 import { clearingWrites } from './fulfillmentService';
 
 /**
@@ -101,6 +103,14 @@ export async function markRequestFulfilled(requestId, adminUser, { returnStock =
         (Number(requestSnap.data().fulfillmentRevision) || 0) !== (Number(expectedRevision) || 0)
       ) {
         throw new Error('The fulfillment records changed since you opened this. Review the latest numbers and try again.');
+      }
+      // Official Workflow §2.3 / §5: a request is Fulfilled only after PRC
+      // released blood to the requester. Closing with nothing released is
+      // not a workflow outcome (it would need the unapproved WA-3).
+      if (releasedUnitsOf(requestSnap.data()) < 1) {
+        throw new Error(
+          'No units have been released yet. Record the release in Blood & donors first: a request is fulfilled only after PRC releases blood.'
+        );
       }
 
       // Step 4 (closing short is allowed): units still ready go back to
@@ -238,6 +248,7 @@ export async function approveCancellation(requestId, adminUser, note = "") {
       if (!pending) {
         throw new Error(
           isRequestCancellable(request.status)
+            || request.status === RequestStatus.cancellationRequested
             ? 'There is no cancellation request waiting for PRC on this request.'
             : `This request is "${requestStatusLabel(request.status)}" and can no longer be cancelled.`
         );
@@ -246,9 +257,12 @@ export async function approveCancellation(requestId, adminUser, note = "") {
 
       // Step 4: ready units go back to not-ready and allocated-but-unreleased
       // donor units go back to PRC (one cleared_by_cancellation log entry);
-      // released units and assessments are kept.
+      // released units and assessments are kept. While PRC reviews, the
+      // request shows cancellation_requested (W8); the fulfillment plan works
+      // on the status it had before, and the update below sets cancelled.
+      const before = statusBeforeCancellationOf(request);
       const clearing = clearingWrites(
-        request,
+        before ? { ...request, status: before } : request,
         offerSnaps.filter((s) => s.exists()).map((s) => ({ id: s.id, ...s.data() })),
         LogType.clearedByCancellation,
         adminUser
@@ -306,7 +320,12 @@ export async function approveCancellation(requestId, adminUser, note = "") {
   }
 }
 
-/** PRC keeps the request open; the requester sees the note and may ask again. */
+/**
+ * PRC keeps the request open; the requester sees the note and may ask again.
+ * The request goes back to the status it had before the requester asked
+ * (cancellationRequest.previousStatus), and the donor summary to its
+ * previousSummaryStatus, so donors see it again (W8).
+ */
 export async function declineCancellation(requestId, note, adminUser) {
   try {
     if (!adminUser?.uid) throw new Error("Administrator authentication is required.");
@@ -314,12 +333,23 @@ export async function declineCancellation(requestId, note, adminUser) {
     if (noteError) throw new Error(noteError);
 
     const requestRef = doc(db, 'blood_requests', requestId);
+    const summaryRef = doc(db, 'request_summaries', requestId);
     await runTransaction(db, async (tx) => {
-      const requestSnap = await tx.get(requestRef);
+      const [requestSnap, summarySnap] = await Promise.all([tx.get(requestRef), tx.get(summaryRef)]);
       if (!requestSnap.exists()) throw new Error('Blood request no longer exists.');
-      const pending = pendingCancellationOf(requestSnap.data());
+      const request = requestSnap.data();
+      const pending = pendingCancellationOf(request);
       if (!pending) throw new Error('There is no cancellation request waiting for PRC on this request.');
+      const restoreStatus = statusBeforeCancellationOf(request);
+      const restoreSummary = String(pending.previousSummaryStatus ?? '').trim();
+      if (restoreStatus && summarySnap.exists() && summarySnap.data().status === RequestStatus.cancellationRequested) {
+        tx.update(summaryRef, {
+          status: restoreSummary || restoreStatus,
+          updatedAt: serverTimestamp(),
+        });
+      }
       tx.update(requestRef, {
+        ...(restoreStatus ? { status: restoreStatus } : {}),
         cancellationRequest: {
           ...pending,
           status: CancellationRequestStatus.declined,
@@ -662,23 +692,109 @@ export async function deleteRequest(requestId, adminUser) {
 /**
  * The status a request should move to, or null to keep it.
  *
- * Donors cover only the outstanding units (units needed minus PRC's
- * reserved stock). A request PRC covers completely (outstanding 0) is not
- * "matched" by donors: it stays open for PRC release. Pure, for tests.
+ * Official Workflow statuses only: an open request is "approved" whether or
+ * not confirmed donors cover its units (coverage is shown as progress, and
+ * acceptingOffers on the summary stops new offers once it is covered). The
+ * legacy values "active" and "matched" are moved to "approved" when seen.
+ * The extra arguments are kept for callers. Pure, for tests.
  */
+// eslint-disable-next-line no-unused-vars
 export function nextMatchStatus(status, confirmedDonors, outstandingUnits) {
   const s = String(status || '').trim().toLowerCase();
-  if (
-    (s === RequestStatus.approved || s === RequestStatus.active) &&
-    outstandingUnits > 0 &&
-    confirmedDonors >= outstandingUnits
-  ) {
-    return RequestStatus.matched;
+  return s === RequestStatus.active || s === RequestStatus.matched ? RequestStatus.approved : null;
+}
+
+/** "Bulan, Sorsogon" from the request's hospital municipality, or null. */
+export const generalLocationOf = (request) => {
+  const municipality = String(request?.hospitalMunicipality ?? "").trim();
+  return municipality ? `${municipality}, ${String(request?.hospitalProvince ?? "").trim() || "Sorsogon"}` : null;
+};
+
+/**
+ * The donor-facing summary of an approved request: the Official Workflow
+ * §4.3 card items only (System Request ID, blood type, urgency, units,
+ * hospital, general location, required date and time) plus what the app
+ * needs to list it. No patient identity, requester contact details, BRF or
+ * blood component (the component stays in the BRF for PRC).
+ */
+export const summaryFieldsOf = (request) => ({
+  requestId: request.id,
+  // BR-YYYY-NNNNNN: the System Request ID donors see (backend-assigned).
+  ...(request.requestNumber ? { requestNumber: request.requestNumber } : {}),
+  bloodType: request.bloodType ?? null,
+  unitsRequired: request.unitsRequired ?? null,
+  urgency: request.urgency ?? null,
+  // The hospital is shown to donors; the patient stays anonymous.
+  hospitalName: request.hospitalName ?? null,
+  generalLocation: generalLocationOf(request),
+  neededByDate: request.neededByDate ?? request.neededBy ?? request.requiredDate ?? null,
+  ...(request.neededByTime ? { neededByTime: request.neededByTime } : {}),
+  createdAt: request.createdAt ?? serverTimestamp(),
+});
+
+/**
+ * PRC authorizes donor matching for some or all of the outstanding units
+ * (Official Workflow §2.2 B, §4.1 #4). Donors see the request and can
+ * respond only after this; the backend alerts matching donors when it
+ * happens. Calling it again changes the authorized units (1 to the current
+ * outstanding units); it cannot be withdrawn.
+ */
+export async function authorizeDonorMatching(requestId, { units, note = "" }, adminUser) {
+  try {
+    const wanted = Number(units);
+    if (!Number.isInteger(wanted) || wanted < 1) throw new Error('Enter how many units donors may cover (at least 1).');
+    const requestRef = doc(db, 'blood_requests', requestId);
+    const summaryRef = doc(db, 'request_summaries', requestId);
+    const offerRefs = (await getDocs(collection(db, 'blood_requests', requestId, 'offers'))).docs.map((d) => d.ref);
+    let first = false;
+    await runTransaction(db, async (tx) => {
+      const [requestSnap, summarySnap, ...offerSnaps] = await Promise.all([
+        tx.get(requestRef),
+        tx.get(summaryRef),
+        ...offerRefs.map((ref) => tx.get(ref)),
+      ]);
+      if (!requestSnap.exists()) throw new Error('Blood request no longer exists.');
+      const request = { id: requestSnap.id, ...requestSnap.data() };
+      if (request.archived === true || !isRequestOpen(request.status)) {
+        throw new Error(`This request is "${requestStatusLabel(request.status)}"; donor matching can only be authorized for an approved request.`);
+      }
+      const offers = offerSnaps.filter((s) => s.exists()).map((s) => ({ id: s.id, ...s.data() }));
+      const q = quantities(request, offers);
+      if (q.outstanding < 1) throw new Error('PRC stock and released blood already cover every unit: no donors are needed.');
+      if (wanted > q.outstanding) throw new Error(`At most ${q.outstanding} unit(s) are outstanding.`);
+      const previous = request.donorMatching || {};
+      first = previous.status !== DonorMatchingStatus.authorized;
+      const donorMatching = {
+        status: DonorMatchingStatus.authorized,
+        units: wanted,
+        note: String(note || '').trim(),
+        authorizedBy: first ? adminUser.uid : previous.authorizedBy || adminUser.uid,
+        authorizedAt: first ? serverTimestamp() : previous.authorizedAt || serverTimestamp(),
+        updatedBy: adminUser.uid,
+        updatedAt: serverTimestamp(),
+      };
+      const after = { ...request, donorMatching };
+      tx.update(requestRef, { donorMatching, updatedAt: serverTimestamp() });
+      const summary = {
+        status: request.status,
+        outstandingUnits: donorFacingUnits(after, q),
+        acceptingOffers: acceptingOffersFor(request.status, q, after),
+        updatedAt: serverTimestamp(),
+      };
+      if (summarySnap.exists()) tx.update(summaryRef, summary);
+      else tx.set(summaryRef, { ...summaryFieldsOf(request), ...summary });
+    });
+    await logAdminAction(
+      adminUser,
+      first ? 'AUTHORIZE_DONOR_MATCHING' : 'UPDATE_DONOR_MATCHING',
+      requestId,
+      `Donor matching authorized for ${wanted} unit(s)${note ? `: ${String(note).trim()}` : ''}`
+    );
+    return { success: true, first };
+  } catch (error) {
+    console.error('Error authorizing donor matching:', error);
+    return { success: false, error: error.message };
   }
-  if (s === RequestStatus.matched && confirmedDonors < outstandingUnits) {
-    return RequestStatus.active;
-  }
-  return null;
 }
 
 export async function reconcileMatchedStatus(requestId, adminUser) {
@@ -705,19 +821,23 @@ export async function reconcileMatchedStatus(requestId, adminUser) {
       covered = q.coverage;
       const status = String(request.status || '').trim().toLowerCase();
       const next = nextMatchStatus(status, q.coverage, q.outstanding);
-      result = { status: next || status, changed: Boolean(next) };
+      result = {
+        status: next || status,
+        changed: Boolean(next),
+        // Confirmed donors now cover every outstanding unit (no new offers).
+        coversAll: q.outstanding > 0 && q.coverage >= q.outstanding,
+      };
       const finalStatus = next || status;
 
       if (next) {
-        const stamp = next === RequestStatus.matched ? 'matchedAt' : 'reopenedAt';
-        tx.update(requestRef, { status: next, [stamp]: serverTimestamp(), updatedAt: serverTimestamp() });
+        tx.update(requestRef, { status: next, updatedAt: serverTimestamp() });
       }
       // Keep the donor-facing summary in step even when the status stays.
       if (summarySnap.exists()) {
         tx.update(summaryRef, {
           ...(next ? { status: next } : {}),
-          outstandingUnits: q.outstanding,
-          acceptingOffers: acceptingOffersFor(finalStatus, q),
+          outstandingUnits: donorFacingUnits(request, q),
+          acceptingOffers: acceptingOffersFor(finalStatus, q, request),
           updatedAt: serverTimestamp(),
         });
       }
@@ -728,9 +848,7 @@ export async function reconcileMatchedStatus(requestId, adminUser) {
         adminUser,
         `UPDATE_REQUEST_STATUS_${result.status.toUpperCase()}`,
         requestId,
-        result.status === RequestStatus.matched
-          ? `Confirmed donors (${covered}) cover the outstanding units`
-          : `Reopened to donors: confirmed donors (${covered}) no longer cover the outstanding units`
+        `Status set to the workflow value "approved" (confirmed donors: ${covered})`
       );
     }
     return { success: true, ...result, covered };
@@ -752,3 +870,53 @@ export async function saveReviewChecklistItem(requestId, item, checked, adminUse
     'reviewChecklist.updatedBy': adminUser?.uid || 'admin',
   });
 }
+
+/** Blood components PRC can record for a request (as the app used to offer). */
+export const BLOOD_COMPONENTS = [
+  'Whole Blood',
+  'Red Blood Cells',
+  'Platelets',
+  'Plasma',
+  'Cryoprecipitate',
+];
+export const MAX_REQUEST_UNITS = 20;
+
+/**
+ * Units and component of a pending request, confirmed (or corrected) by PRC
+ * against the Blood Request Form. The requester enters them when submitting
+ * (Official Workflow §2.1); unitsConfirmedAt marks them as PRC-confirmed and
+ * approval requires it. After submission requesters cannot change any of
+ * these fields, and they can never set unitsConfirmedAt (firestore.rules).
+ */
+export async function saveRequestedUnits(requestId, { units, component }, adminUser) {
+  const count = Number(units);
+  if (!Number.isInteger(count) || count < 1 || count > MAX_REQUEST_UNITS) {
+    throw new Error(`Enter between 1 and ${MAX_REQUEST_UNITS} units, as written on the BRF.`);
+  }
+  if (!BLOOD_COMPONENTS.includes(component)) {
+    throw new Error('Choose the blood component written on the BRF.');
+  }
+  const ref = doc(db, 'blood_requests', requestId);
+  await runTransaction(db, async (tx) => {
+    const snapshot = await tx.get(ref);
+    if (!snapshot.exists()) throw new Error('This request no longer exists.');
+    if ((snapshot.data().status || RequestStatus.pending) !== RequestStatus.pending) {
+      throw new Error('Units can only be set while the request is pending review.');
+    }
+    tx.update(ref, {
+      unitsRequired: count,
+      unitsNeeded: count,
+      component,
+      unitsConfirmedAt: serverTimestamp(),
+      unitsConfirmedBy: adminUser?.uid || 'admin',
+      updatedAt: serverTimestamp(),
+    });
+  });
+}
+
+/** True once PRC has confirmed the units and component from the BRF. */
+export const hasPrcUnits = (request) =>
+  Boolean(request?.unitsConfirmedAt) &&
+  Number.isInteger(request?.unitsRequired) &&
+  request.unitsRequired >= 1 &&
+  Boolean(request?.component);

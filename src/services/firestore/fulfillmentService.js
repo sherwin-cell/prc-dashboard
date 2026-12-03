@@ -21,6 +21,7 @@ import {
   LogType,
   MAX_PENDING_OFFERS_DECLINED_ON_COMPLETION,
   acceptingOffersFor,
+  donorFacingUnits,
   planAction,
 } from "./fulfillment";
 
@@ -104,6 +105,19 @@ export async function runFulfillmentAction(requestId, action, adminUser, expecte
         throw new Error("These records changed since you opened them. Review the latest numbers and try again.");
       }
       const offers = offerSnaps.filter((s) => s.exists()).map((s) => ({ id: s.id, ref: s.ref, ...s.data() }));
+      // A donor's chosen donation (Respond) is marked Released with its units
+      // (Official Workflow §5: PRC updates the donation records on release).
+      const releasedDonations = [];
+      if (action.type === "released") {
+        for (const unit of action.donorUnits || []) {
+          const offer = offers.find((o) => o.id === unit.offerId);
+          if (offer?.donationId && Number(unit.units) > 0) {
+            const ref = doc(db, "donations", offer.donationId);
+            const snap = await tx.get(ref);
+            if (snap.exists()) releasedDonations.push(ref);
+          }
+        }
+      }
       const plan = planAction(request, offers, action);
       const { requestUpdate, entry } = fulfillmentWrites(plan, request, adminUser);
 
@@ -122,11 +136,14 @@ export async function runFulfillmentAction(requestId, action, adminUser, expecte
       if (plan.status !== request.status) requestUpdate.status = plan.status;
 
       tx.update(requestRef, requestUpdate);
+      for (const ref of releasedDonations) {
+        tx.update(ref, { availabilityStatus: "released", releasedAt: serverTimestamp(), releasedBy: adminUser.uid, updatedAt: serverTimestamp() });
+      }
       if (summarySnap.exists()) {
         tx.update(summaryRef, {
           status: plan.status,
-          outstandingUnits: plan.quantities.outstanding,
-          acceptingOffers: acceptingOffersFor(plan.status, plan.quantities),
+          outstandingUnits: donorFacingUnits(request, plan.quantities),
+          acceptingOffers: acceptingOffersFor(plan.status, plan.quantities, request),
           updatedAt: serverTimestamp(),
         });
       }

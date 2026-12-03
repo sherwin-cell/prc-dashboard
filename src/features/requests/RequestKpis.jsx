@@ -7,7 +7,7 @@ const Card = ({ label, value, note, icon, iconClasses, onClick }) => (
     className="flex items-start justify-between gap-3 rounded-2xl border border-gray-200 bg-white p-5 text-left shadow-xs transition hover:-translate-y-0.5 hover:shadow-md"
   >
     <div className="min-w-0">
-      <p className="text-[11px] font-bold uppercase tracking-wider text-gray-500">{label}</p>
+      <p className="text-sm font-semibold text-gray-600">{label}</p>
       <p className="mt-2 text-3xl font-black tabular-nums text-gray-900">{value}</p>
       <p className="mt-1 truncate text-xs text-gray-500">{note}</p>
     </div>
@@ -37,16 +37,16 @@ export default function RequestKpis({ kpis, loading, onPick }) {
       {/* Featured: needed today or overdue and still open. */}
       <button
         type="button"
-        onClick={() => onPick({ tab: "all", urgency: "critical" })}
+        onClick={() => onPick({ tab: "all", urgency: "due" })}
         className="relative overflow-hidden rounded-2xl bg-gradient-to-br from-[#C81E2B] to-[#991B1B] p-5 text-left text-white shadow-lg shadow-red-900/20 transition hover:-translate-y-0.5"
       >
         <span className="absolute -right-6 -top-6 h-24 w-24 rounded-full bg-white/10" />
         <div className="relative flex items-start justify-between gap-3">
           <div>
-            <p className="text-[11px] font-bold uppercase tracking-wider text-red-100">Critical / Urgent</p>
-            <p className="mt-2 text-3xl font-black tabular-nums">{show(kpis.critical)}</p>
+            <p className="text-sm font-semibold text-red-50">Needed today or overdue</p>
+            <p className="mt-2 text-3xl font-black tabular-nums">{show(kpis.dueNow)}</p>
             <p className="mt-1 text-xs text-red-100">
-              Needed today or overdue{!loading && kpis.criticalPending ? ` · ${kpis.criticalPending} not yet reviewed` : ""}
+              {!loading && kpis.dueNowPending ? `${kpis.dueNowPending} not yet reviewed` : "Still open, sorted to the top"}
             </p>
           </div>
           <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-white/15">
@@ -56,9 +56,9 @@ export default function RequestKpis({ kpis, loading, onPick }) {
       </button>
 
       <Card
-        label="Approved / Matching"
+        label="Approved"
         value={show(kpis.approved)}
-        note={loading ? "" : `${kpis.matched} fully matched · ${kpis.prcStock} with PRC stock`}
+        note={loading ? "" : `${kpis.prcStock} with PRC stock reserved`}
         icon={<LuHandHeart size={20} />}
         iconClasses="bg-sky-100 text-sky-700"
         onClick={() => onPick({ tab: "approved" })}

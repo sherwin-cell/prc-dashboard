@@ -18,6 +18,8 @@ const {
   needsCancellationReview,
   offerStatusLabel,
   pendingCancellationOf,
+  requestStatusLabel,
+  statusBeforeCancellationOf,
 } = await import("../../constants/statuses");
 const { queueTabOf, requestKpis } = await import("../../features/requests/requestQueue");
 
@@ -206,6 +208,69 @@ describe("declineCancellation", () => {
     const history = fake.store.read(REQ).cancellationHistory;
     expect(history.map((e) => e.status)).toEqual(["declined", "approved"]);
     expect(history[1].reason).toBe("Asked again.");
+  });
+});
+
+// W8 (Official Workflow §2.3): the request shows cancellation_requested while
+// PRC reviews, with the status (and summary status) to restore on decline.
+describe("cancellation_requested status (W8)", () => {
+  const underReview = (previousStatus, extra = {}) => ({
+    status: "cancellation_requested",
+    cancellationRequest: { ...pendingRequest, previousStatus, previousSummaryStatus: previousStatus },
+    ...extra,
+  });
+
+  function seedUnderReview(previousStatus = "matched") {
+    seed(underReview(previousStatus));
+    fake.store.seed("request_summaries/r1", { status: "cancellation_requested" });
+  }
+
+  it("is pending, goes to the cancellation tab, has its own label, and is not open", () => {
+    expect(pendingCancellationOf(underReview("active"))).toMatchObject({ previousStatus: "active" });
+    expect(queueTabOf(underReview("active"))).toBe("cancellation");
+    expect(requestKpis([underReview("active")]).cancellation).toBe(1);
+    expect(requestStatusLabel("cancellation_requested")).toBe("Cancellation requested");
+  });
+
+  it("knows the status to restore; never a closed one", () => {
+    expect(statusBeforeCancellationOf(underReview("ready_for_pickup"))).toBe("ready_for_pickup");
+    expect(statusBeforeCancellationOf(underReview("fulfilled"))).toBe("active");
+    expect(statusBeforeCancellationOf(underReview(undefined))).toBe("active");
+    // Asked before W8: the status never changed, nothing to restore.
+    expect(statusBeforeCancellationOf({ status: "matched", cancellationRequest: pendingRequest })).toBeNull();
+  });
+
+  it("approve: cancelled, summary closed, offers closed", async () => {
+    seedUnderReview("matched");
+    const result = await approveCancellation("r1", ADMIN);
+    expect(result).toMatchObject({ success: true, closed: { pending: 1, confirmed: 2 } });
+    expect(fake.store.read(REQ).status).toBe("cancelled");
+    expect(fake.store.read(REQ).cancellationRequest.status).toBe("approved");
+    expect(fake.store.read("request_summaries/r1").status).toBe("cancelled");
+  });
+
+  it("decline: request and donor summary go back to their previous status", async () => {
+    seedUnderReview("matched");
+    const result = await declineCancellation("r1", "Blood is already processed.", ADMIN);
+    expect(result.success).toBe(true);
+    const request = fake.store.read(REQ);
+    expect(request.status).toBe("matched");
+    expect(request.cancellationRequest).toMatchObject({ status: "declined", previousStatus: "matched" });
+    expect(fake.store.read("request_summaries/r1").status).toBe("matched");
+    // Offers are untouched by a decline.
+    expect(fake.store.read(offer("confirmed")).status).toBe("approved");
+  });
+
+  it("decline restores a pending request that has no summary", async () => {
+    seed({ ...underReview("pending"), cancellationRequest: { ...pendingRequest, previousStatus: "pending" } });
+    fake.store.reset();
+    fake.store.seed(REQ, {
+      status: "cancellation_requested",
+      requesterId: "req-1",
+      cancellationRequest: { ...pendingRequest, previousStatus: "pending" },
+    });
+    expect((await declineCancellation("r1", "Please call PRC first.", ADMIN)).success).toBe(true);
+    expect(fake.store.read(REQ).status).toBe("pending");
   });
 });
 

@@ -1,665 +1,239 @@
-
 import { useEffect, useMemo, useState } from "react";
-import {
-  AlertCircle,
-  Archive,
-  Eye,
-  Filter,
-  Search,
-  Trash2,
-} from "lucide-react";
-import {
-  subscribeToPendingDonors,
-  updateDonorStatus,
-  scheduleDonorAppointment,
-  archiveDonorApplication,
-  deleteDonorApplication,
-} from "../../services/firestore/donorService";
-import { canArchiveDonor, isDonorArchived } from "../../constants/statuses";
-
-const REJECT_FIRST = "Only rejected applications can be archived or deleted.";
-
-import { useAuth } from "../../context/useAuth";
+import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
+import { ChevronRight, Inbox, Search } from "lucide-react";
 import LoadingSpinner from "../../components/common/LoadingSpinner";
-import DonorDetail from "./DonorDetail";
+import { subscribeToPendingDonors } from "../../services/firestore/donorService";
+import { applicationStatusOf, donorNameOf, donorNextStepOf, donorTabOf } from "./donorJourney";
 
-const BLOOD_TYPES = [
-  "A+", "A-", "B+", "B-",
-  "AB+", "AB-", "O+", "O-",
+const BLOOD_TYPES = ["A+", "A-", "B+", "B-", "O+", "O-", "AB+", "AB-"];
+const NEXT_TONES = { amber: "text-amber-800", sky: "text-sky-800", teal: "text-teal-800", gray: "text-gray-500" };
+const STATUS_PILL = {
+  pending: "bg-amber-100 text-amber-800",
+  approved: "bg-emerald-100 text-emerald-800",
+  rejected: "bg-rose-100 text-rose-800",
+  cancellation_requested: "bg-amber-200 text-amber-900",
+  cancelled: "bg-gray-200 text-gray-700",
+};
+
+const toDate = (value) => {
+  if (!value) return null;
+  if (typeof value.toDate === "function") return value.toDate();
+  if (typeof value.seconds === "number") return new Date(value.seconds * 1000);
+  const d = new Date(value);
+  return Number.isNaN(d.getTime()) ? null : d;
+};
+const shortDate = (value) => toDate(value)?.toLocaleDateString("en-PH", { month: "short", day: "numeric", year: "numeric" }) || "—";
+
+// Tabs where PRC has something to do, oldest first; the rest newest first.
+const ACTION_TABS = ["review", "cancellation", "appointment", "screening"];
+
+/**
+ * Donor Applications: every applicant and donor, grouped by where they are
+ * in the Official Workflow donor journey (§3). Each row says what PRC does
+ * next; opening it goes to the application page. Filters live in the URL.
+ */
+// Applications holds only the review work (one home per step): later
+// stages have their own pages (Appointments, Screening & Collection,
+// Donations, Donor Records).
+const APPLICATION_TABS = [
+  { id: "review", label: "Needs review" },
+  { id: "cancellation", label: "Cancellation requests" },
+  { id: "closed", label: "Rejected / cancelled" },
 ];
-
-function statusOf(donor) {
-  return String(
-    donor.applicationStatus ||
-    donor.donorStatus ||
-    donor.status ||
-    "pending"
-  ).toLowerCase();
-}
-
-function donorName(donor) {
-  if (donor.fullName) return donor.fullName;
-
-  if (donor.lastName || donor.firstName) {
-    return [
-      donor.lastName,
-      [donor.firstName, donor.middleName]
-        .filter(Boolean)
-        .join(" "),
-    ]
-      .filter(Boolean)
-      .join(", ");
-  }
-
-  return (
-    donor.userName ||
-    donor.displayName ||
-    "Anonymous User"
-  );
-}
-
-function formatDate(value) {
-  if (!value) return "N/A";
-
-  let date;
-
-  if (typeof value.toDate === "function") {
-    date = value.toDate();
-  } else if (typeof value.seconds === "number") {
-    date = new Date(value.seconds * 1000);
-  } else {
-    date = new Date(value);
-  }
-
-  return Number.isNaN(date.getTime())
-    ? "N/A"
-    : date.toLocaleDateString();
-}
-
-function StatusBadge({ status }) {
-  const styles = {
-    pending: "bg-amber-100 text-amber-800",
-    approved: "bg-emerald-100 text-emerald-800",
-    rejected: "bg-rose-100 text-rose-800",
-    archived: "bg-gray-100 text-gray-700",
-  };
-
-  return (
-    <span
-      className={`inline-flex rounded-full px-2.5 py-1 text-[10px] font-bold uppercase ${
-        styles[status] || "bg-gray-100 text-gray-700"
-      }`}
-    >
-      {status}
-    </span>
-  );
-}
 
 export default function PendingDonorsPage() {
   const [donors, setDonors] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-  const [selectedDonor, setSelectedDonor] = useState(null);
+  const [params, setParams] = useSearchParams();
+  const navigate = useNavigate();
+  const location = useLocation();
+  const tab = APPLICATION_TABS.some((t) => t.id === params.get("tab")) ? params.get("tab") : "review";
+  const search = params.get("q") || "";
+  const bloodType = params.get("type") || "";
 
-  const [searchQuery, setSearchQuery] = useState("");
-  const [filterCategory, setFilterCategory] = useState("name");
-  const [selectedBloodType, setSelectedBloodType] = useState("");
-  const [selectedStatus, setSelectedStatus] = useState("");
+  useEffect(
+    () =>
+      subscribeToPendingDonors(
+        (items) => {
+          setDonors(items);
+          setLoading(false);
+          setError("");
+        },
+        () => {
+          setError("Could not load donor applications. Refresh and try again.");
+          setLoading(false);
+        }
+      ),
+    []
+  );
 
-  const [confirmAction, setConfirmAction] = useState(null);
-  const [busy, setBusy] = useState(false);
-
-  const { currentUser } = useAuth();
-
-  // Subscribe to donor applications.
-  useEffect(() => {
-    const unsubscribe = subscribeToPendingDonors(
-      (data) => {
-        setDonors(data);
-        setLoading(false);
-        setError("");
+  const update = (changes) =>
+    setParams(
+      (previous) => {
+        const next = new URLSearchParams(previous);
+        for (const [key, value] of Object.entries(changes)) {
+          if (value) next.set(key, value);
+          else next.delete(key);
+        }
+        return next;
       },
-      (err) => {
-        console.error(
-          "Failed to load donor applications:",
-          err
-        );
-        setError(
-          "Failed to load donor applications. Please refresh and try again."
-        );
-        setLoading(false);
-      }
+      { replace: true }
     );
 
-    return unsubscribe;
-  }, []);
-
-  // The selected donor with the latest Firestore data merged in.
-  const liveSelectedDonor = useMemo(() => {
-    if (!selectedDonor) return null;
-    const latest = donors.find((item) => item.id === selectedDonor.id);
-    return latest ? { ...selectedDonor, ...latest } : selectedDonor;
-  }, [donors, selectedDonor]);
-
-  // Approve or reject a donor application.
-  const handleStatusUpdate = async (
-    donorId,
-    status,
-    reason = "",
-    reapplicationAllowed = null
-  ) => {
-    if (!currentUser?.uid) {
-      throw new Error(
-        "You must be logged in as an administrator."
-      );
-    }
-
-    const result = await updateDonorStatus(
-      donorId,
-      status,
-      currentUser,
-      reason,
-      reapplicationAllowed
-    );
-
-    if (!result?.success) {
-      throw new Error(
-        result?.error || "Could not update application."
-      );
-    }
-
-    const updatedFields = {
-      applicationStatus: status,
-      donorStatus: status,
-      status,
-      reviewEventId: result.reviewEventId,
-      rejectionReason:
-        status === "rejected" ? reason.trim() : "",
-      reapplicationAllowed:
-        status === "rejected" ? reapplicationAllowed === true : false,
-    };
-
-    setDonors((previous) =>
-      previous.map((item) =>
-        item.id === donorId
-          ? { ...item, ...updatedFields }
-          : item
-      )
-    );
-
-    setSelectedDonor((previous) =>
-      previous?.id === donorId
-        ? { ...previous, ...updatedFields }
-        : previous
-    );
-
-    // No notification call here: the backend notification worker sees the
-    // new applicationStatus/reviewEventId in Firestore and notifies the
-    // applicant (in-app record + push) exactly once.
-
-    return result;
-  };
-
-  // Schedule an appointment for an approved donor.
-  const handleScheduleAppointment = async (appointment) => {
-    if (!currentUser?.uid) {
-      throw new Error(
-        "You must be logged in as an administrator."
-      );
-    }
-
-    if (!selectedDonor?.id) {
-      throw new Error("No donor application selected.");
-    }
-
-    const donorId = selectedDonor.id;
-
-    const result = await scheduleDonorAppointment(
-      donorId,
-      appointment,
-      currentUser
-    );
-
-    if (!result?.success) {
-      throw new Error(
-        result?.error || "Could not schedule appointment."
-      );
-    }
-
-    const updatedFields = {
-      appointment: result.appointment,
-      appointmentStatus: result.appointmentStatus,
-    };
-
-    setDonors((previous) =>
-      previous.map((item) =>
-        item.id === donorId
-          ? { ...item, ...updatedFields }
-          : item
-      )
-    );
-
-    setSelectedDonor((previous) =>
-      previous?.id === donorId
-        ? { ...previous, ...updatedFields }
-        : previous
-    );
-
-    return result;
-  };
-
-  // Search and filter donor applications.
   const filtered = useMemo(() => {
-    return donors.filter((donor) => {
-      const status = statusOf(donor);
-
-      if (isDonorArchived(donor)) return false;
-
-      if (selectedStatus && status !== selectedStatus) {
-        return false;
-      }
-
-      if (
-        selectedBloodType &&
-        String(donor.bloodType || "").toUpperCase() !==
-          selectedBloodType
-      ) {
-        return false;
-      }
-
-      const queryText = searchQuery.trim().toLowerCase();
-
-      if (!queryText) return true;
-
-      if (filterCategory === "birthday") {
-        const birthday =
-          typeof donor.birthday?.toDate === "function"
-            ? donor.birthday.toDate().toLocaleDateString()
-            : String(donor.birthday || "");
-
-        return birthday.toLowerCase().includes(queryText);
-      }
-
-      return donorName(donor)
-        .toLowerCase()
-        .includes(queryText);
-    });
-  }, [
-    donors,
-    selectedStatus,
-    selectedBloodType,
-    searchQuery,
-    filterCategory,
-  ]);
-
-  // Archive or permanently delete an application.
-  const runConfirmAction = async () => {
-    if (!confirmAction) return;
-
-    if (!currentUser?.uid) {
-      setError(
-        "You must be logged in as an administrator."
-      );
-      return;
-    }
-
-    setBusy(true);
-    setError("");
-
-    const donorId = confirmAction.donor.id;
-    const actionType = confirmAction.type;
-
-    try {
-      const result =
-        actionType === "archive"
-          ? await archiveDonorApplication(donorId, currentUser)
-          : await deleteDonorApplication(donorId, currentUser);
-      if (!result.success) throw new Error(result.error);
-
-      // Archived and deleted applications both leave the list; the
-      // live subscription confirms it.
-      setDonors((previous) =>
-        previous.filter((item) => item.id !== donorId)
-      );
-
-      if (selectedDonor?.id === donorId) {
-        setSelectedDonor(null);
-      }
-
-      setConfirmAction(null);
-    } catch (err) {
-      console.error(
-        `Failed to ${actionType} donor:`,
-        err
-      );
-
-      setError(
-        err.message ||
-          `Could not ${actionType} application.`
-      );
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  if (loading) {
-    return <LoadingSpinner />;
-  }
-
-  // Donor details and appointment scheduling.
-  if (liveSelectedDonor) {
-    return (
-      <DonorDetail
-        key={liveSelectedDonor.id}
-        donor={liveSelectedDonor}
-        onBack={() => setSelectedDonor(null)}
-        onUpdateStatus={handleStatusUpdate}
-        onScheduleAppointment={handleScheduleAppointment}
-      />
+    const words = search.trim().toLowerCase();
+    return donors.filter(
+      (d) =>
+        (!bloodType || d.bloodType === bloodType) &&
+        (!words || [donorNameOf(d), d.email, d.mobileNo].some((v) => String(v || "").toLowerCase().includes(words)))
     );
-  }
+  }, [donors, search, bloodType]);
+
+  const counts = useMemo(() => {
+    const c = {};
+    for (const d of filtered) c[donorTabOf(d)] = (c[donorTabOf(d)] || 0) + 1;
+    return c;
+  }, [filtered]);
+
+  const rows = useMemo(() => {
+    const applied = (d) => toDate(d.appliedForDonorAt || d.createdAt)?.getTime() || 0;
+    const list = filtered.filter((d) => donorTabOf(d) === tab);
+    return list.sort((x, y) => {
+      const ax = ACTION_TABS.includes(donorTabOf(x));
+      const ay = ACTION_TABS.includes(donorTabOf(y));
+      if (ax !== ay) return ax ? -1 : 1;
+      return ax ? applied(x) - applied(y) : applied(y) - applied(x);
+    });
+  }, [filtered, tab]);
+
+  if (loading) return <LoadingSpinner />;
+
+  const open = (id) => navigate(`/donors/applications/${id}`, { state: { from: location.search } });
 
   return (
-    <div className="mx-auto max-w-7xl space-y-6 p-4 sm:p-6">
-      <header className="rounded-2xl border border-gray-200 bg-white p-5 shadow-sm">
-        <h1 className="text-xl font-bold text-gray-900">
-          Donor Applications
-        </h1>
-
-        <p className="mt-1 text-sm text-gray-500">
-          Review applications and approve eligible applicants.
-          Approval does not activate a donor. Appointment,
-          screening, collection, and activation are separate
-          steps.
-        </p>
-
-        <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          <select
-            value={selectedStatus}
-            onChange={(event) =>
-              setSelectedStatus(event.target.value)
-            }
-            className="rounded-xl border border-gray-200 bg-gray-50 px-3 py-2.5 text-sm"
-            aria-label="Filter by application status"
-          >
-            <option value="">All Statuses</option>
-            <option value="pending">Pending</option>
-            <option value="approved">Approved</option>
-            <option value="rejected">Rejected</option>
-          </select>
-
-          <select
-            value={selectedBloodType}
-            onChange={(event) =>
-              setSelectedBloodType(event.target.value)
-            }
-            className="rounded-xl border border-gray-200 bg-gray-50 px-3 py-2.5 text-sm"
-            aria-label="Filter by blood type"
-          >
-            <option value="">All Blood Types</option>
-            {BLOOD_TYPES.map((type) => (
-              <option key={type} value={type}>
-                {type}
-              </option>
-            ))}
-          </select>
-
-          <div className="flex items-center gap-2 rounded-xl border border-gray-200 bg-gray-50 px-3">
-            <Filter
-              size={16}
-              className="shrink-0 text-gray-400"
-            />
-
-            <select
-              value={filterCategory}
-              onChange={(event) =>
-                setFilterCategory(event.target.value)
-              }
-              className="w-full bg-transparent py-2.5 text-sm outline-none"
-              aria-label="Search category"
-            >
-              <option value="name">Donor Name</option>
-              <option value="birthday">Birthday</option>
-            </select>
-          </div>
-
-          <div className="relative">
-            <Search
-              size={16}
-              className="absolute left-3.5 top-1/2 -translate-y-1/2 text-gray-400"
-            />
-
-            <input
-              value={searchQuery}
-              onChange={(event) =>
-                setSearchQuery(event.target.value)
-              }
-              placeholder={
-                filterCategory === "name"
-                  ? "Search by name..."
-                  : "Search birthday..."
-              }
-              className="w-full rounded-xl border border-gray-200 bg-gray-50 py-2.5 pl-10 pr-3 text-sm outline-none focus:border-blue-400"
-            />
-          </div>
+    <div className="mx-auto max-w-7xl space-y-5 p-4 sm:p-6">
+      <header className="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-extrabold text-gray-900">Donor Applications</h1>
+          <p className="mt-1 text-sm text-gray-600">
+            Review new applications and cancellation requests. Approved applicants continue on{" "}
+            <Link to="/donors/appointments" className="font-semibold text-[#2E7D32] hover:underline">Appointments</Link>, then{" "}
+            <Link to="/donors/screening" className="font-semibold text-[#2E7D32] hover:underline">Screening & Collection</Link>; every approved donor is on{" "}
+            <Link to="/donors/active" className="font-semibold text-[#2E7D32] hover:underline">Donor Records</Link>.
+          </p>
         </div>
+        <Link to="/donors/archive" className="text-sm font-semibold text-gray-600 hover:text-[#2E7D32] hover:underline">
+          Archived donors →
+        </Link>
       </header>
 
-      {error && (
-        <div
-          role="alert"
-          className="flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700"
-        >
-          <AlertCircle
-            size={18}
-            className="mt-0.5 shrink-0"
-          />
-          {error}
+      {error && <p role="alert" className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-sm font-semibold text-rose-800">{error}</p>}
+
+      <section className="overflow-hidden rounded-2xl border border-gray-200 bg-white">
+        <div role="tablist" className="flex gap-1 overflow-x-auto border-b border-gray-100 px-4 pt-3">
+          {APPLICATION_TABS.map((t) => (
+            <button
+              key={t.id}
+              role="tab"
+              aria-selected={tab === t.id}
+              onClick={() => update({ tab: t.id === "all" ? "" : t.id })}
+              className={`-mb-px inline-flex shrink-0 items-center gap-1.5 border-b-2 px-3 pb-2.5 pt-1 text-sm font-semibold ${
+                tab === t.id ? "border-[#2E7D32] text-[#2E7D32]" : "border-transparent text-gray-500 hover:text-gray-900"
+              }`}
+            >
+              {t.label}
+              <span className={`rounded-full px-1.5 text-[11px] tabular-nums ${tab === t.id ? "bg-emerald-50 text-[#2E7D32]" : "bg-gray-100 text-gray-500"}`}>{counts[t.id] || 0}</span>
+            </button>
+          ))}
         </div>
-      )}
 
-      <div className="overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-sm">
-        {filtered.length === 0 ? (
-          <div className="p-12 text-center">
-            <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-full bg-gray-100">
-              <Search
-                size={21}
-                className="text-gray-400"
-              />
-            </div>
-
-            <p className="font-semibold text-gray-700">
-              No donor applications found.
-            </p>
-
-            <p className="mt-1 text-sm text-gray-500">
-              Try changing your filters or search.
-            </p>
+        <div className="flex flex-wrap items-center gap-2 border-b border-gray-100 bg-gray-50/60 px-4 py-3">
+          <div className="relative min-w-[220px] flex-1">
+            <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
+            <input
+              value={search}
+              onChange={(e) => update({ q: e.target.value })}
+              placeholder="Search name, email or mobile"
+              aria-label="Search donors"
+              className="w-full rounded-xl border border-gray-200 bg-white py-2 pl-9 pr-3 text-sm focus:border-[#2E7D32] focus:outline-none"
+            />
           </div>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full border-collapse text-left">
-              <thead>
-                <tr className="border-b bg-gray-50 text-[11px] font-bold uppercase tracking-wider text-gray-500">
-                  <th className="p-4">Donor</th>
-                  <th className="p-4">Blood Type</th>
-                  <th className="p-4">Birthday</th>
-                  <th className="p-4">
-                    Application Status
-                  </th>
-                  <th className="p-4">
-                    Last Donation
-                  </th>
-                  <th className="p-4 text-right">
-                    Actions
-                  </th>
+          <div className="flex flex-wrap gap-1" role="group" aria-label="Blood type">
+            {["", ...BLOOD_TYPES].map((type) => (
+              <button
+                key={type || "all"}
+                onClick={() => update({ type })}
+                aria-pressed={bloodType === type}
+                className={`rounded-full px-2.5 py-1 text-[11px] font-bold ${bloodType === type ? "bg-[#2E7D32] text-white" : "border border-gray-200 bg-white text-gray-600 hover:border-emerald-200"}`}
+              >
+                {type || "All"}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="min-w-full text-left text-sm">
+            <thead className="text-xs font-semibold text-gray-500">
+              <tr className="border-b border-gray-100">
+                <th className="px-4 py-3">Applicant</th>
+                <th className="px-3 py-3">Blood type</th>
+                <th className="px-3 py-3">Applied</th>
+                <th className="px-3 py-3">Status and next step</th>
+                <th className="w-8 px-2 py-3">
+                  <span className="sr-only">Open</span>
+                </th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-gray-100">
+              {rows.length === 0 ? (
+                <tr>
+                  <td colSpan={5} className="px-4 py-14 text-center text-gray-400">
+                    <Inbox size={26} className="mx-auto mb-2" />
+                    No applicants match these filters.
+                  </td>
                 </tr>
-              </thead>
-
-              <tbody className="divide-y divide-gray-100 text-sm text-gray-600">
-                {filtered.map((donor) => {
-                  const status = statusOf(donor);
-
+              ) : (
+                rows.map((d) => {
+                  const status = applicationStatusOf(d);
+                  const next = donorNextStepOf(d);
                   return (
-                    <tr
-                      key={donor.id}
-                      className="transition hover:bg-gray-50"
-                    >
-                      <td className="p-4">
-                        <p className="font-semibold text-gray-900">
-                          {donorName(donor)}
-                        </p>
-
-                        <span className="mt-1 block text-xs font-normal text-gray-400">
-                          {donor.email ||
-                            donor.userEmail ||
-                            "No email provided"}
+                    <tr key={d.id} onClick={() => open(d.id)} className="group cursor-pointer hover:bg-emerald-50/40">
+                      <td className="px-4 py-3">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            open(d.id);
+                          }}
+                          className="text-left font-semibold text-gray-900 hover:text-[#2E7D32] focus:outline-none focus-visible:underline"
+                        >
+                          {donorNameOf(d)}
+                        </button>
+                        <p className="text-xs text-gray-500">{d.email || d.mobileNo || "No contact on file"}</p>
+                      </td>
+                      <td className="px-3 py-3">
+                        <span className="inline-block min-w-9 rounded-full border border-red-100 bg-red-50 px-2 py-0.5 text-center text-xs font-extrabold text-[#B71C1C]">{d.bloodType || "?"}</span>
+                      </td>
+                      <td className="whitespace-nowrap px-3 py-3 text-gray-700">{shortDate(d.appliedForDonorAt || d.createdAt)}</td>
+                      <td className="px-3 py-3">
+                        <span className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${STATUS_PILL[status] || "bg-gray-100 text-gray-700"}`}>
+                          {donorTabOf(d) === "active" ? "active donor" : status.replace(/_/g, " ")}
                         </span>
+                        <p className={`mt-1 max-w-[360px] text-xs leading-snug ${NEXT_TONES[next.tone] || NEXT_TONES.gray}`}>{next.text}</p>
                       </td>
-
-                      <td className="p-4">
-                        <span className="rounded-full border border-red-100 bg-red-50 px-2.5 py-1 font-bold text-red-700">
-                          {donor.bloodType || "N/A"}
-                        </span>
-                      </td>
-
-                      <td className="p-4">
-                        {formatDate(
-                          donor.birthday ||
-                          donor.birthDate
-                        )}
-                      </td>
-
-                      <td className="p-4">
-                        <StatusBadge status={status} />
-                      </td>
-
-                      <td className="p-4">
-                        {formatDate(
-                          donor.lastDonationDate ||
-                            donor.selfReportedLastDonationDate
-                        )}
-                      </td>
-
-                      <td className="p-4">
-                        <div className="flex items-center justify-end gap-2">
-                          <button
-                            type="button"
-                            title="View application"
-                            aria-label={`View ${donorName(donor)}`}
-                            onClick={() =>
-                              setSelectedDonor(donor)
-                            }
-                            className="rounded-lg p-2 hover:bg-blue-50 hover:text-blue-600"
-                          >
-                            <Eye size={17} />
-                          </button>
-
-                          <button
-                            type="button"
-                            title={canArchiveDonor(donor) ? "Archive application" : REJECT_FIRST}
-                            disabled={!canArchiveDonor(donor)}
-                            aria-label={`Archive ${donorName(donor)}`}
-                            onClick={() =>
-                              setConfirmAction({
-                                type: "archive",
-                                donor,
-                              })
-                            }
-                            className="rounded-lg p-2 hover:bg-amber-50 hover:text-amber-600 disabled:cursor-not-allowed disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-current"
-                          >
-                            <Archive size={17} />
-                          </button>
-
-                          <button
-                            type="button"
-                            title={canArchiveDonor(donor) ? "Delete permanently" : REJECT_FIRST}
-                            disabled={!canArchiveDonor(donor)}
-                            aria-label={`Delete ${donorName(donor)}`}
-                            onClick={() =>
-                              setConfirmAction({
-                                type: "delete",
-                                donor,
-                              })
-                            }
-                            className="rounded-lg p-2 hover:bg-rose-50 hover:text-rose-600 disabled:cursor-not-allowed disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-current"
-                          >
-                            <Trash2 size={17} />
-                          </button>
-                        </div>
+                      <td className="px-2 py-3 text-gray-300 group-hover:text-[#2E7D32]">
+                        <ChevronRight size={16} />
                       </td>
                     </tr>
                   );
-                })}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </div>
-
-      {confirmAction && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-sm">
-          <div
-            role="dialog"
-            aria-modal="true"
-            className="w-full max-w-md space-y-4 rounded-2xl bg-white p-6 shadow-xl"
-          >
-            <h2 className="text-lg font-bold capitalize text-gray-900">
-              Confirm {confirmAction.type}
-            </h2>
-
-            <p className="text-sm text-gray-600">
-              Are you sure you want to{" "}
-              {confirmAction.type} the application
-              for{" "}
-              <strong>
-                {donorName(confirmAction.donor)}
-              </strong>
-              ?
-            </p>
-
-            {confirmAction.type === "delete" ? (
-              <p className="text-sm font-semibold text-red-600">
-                This permanently deletes the application and its history and
-                cannot be undone. The user can apply again from the app.
-              </p>
-            ) : (
-              <p className="text-sm text-gray-500">
-                The donor keeps seeing the rejection in the app. You can restore
-                it from Archived Donors.
-              </p>
-            )}
-
-            <div className="flex gap-3">
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() =>
-                  setConfirmAction(null)
-                }
-                className="flex-1 rounded-xl border border-gray-200 px-4 py-2.5 text-sm hover:bg-gray-50 disabled:opacity-50"
-              >
-                Cancel
-              </button>
-
-              <button
-                type="button"
-                disabled={busy}
-                onClick={runConfirmAction}
-                className={`flex-1 rounded-xl px-4 py-2.5 text-sm font-bold text-white disabled:cursor-not-allowed disabled:opacity-50 ${
-                  confirmAction.type === "delete"
-                    ? "bg-rose-600 hover:bg-rose-700"
-                    : "bg-amber-600 hover:bg-amber-700"
-                }`}
-              >
-                {busy
-                  ? "Please wait..."
-                  : `Yes, ${confirmAction.type}`}
-              </button>
-            </div>
-          </div>
+                })
+              )}
+            </tbody>
+          </table>
         </div>
-      )}
+      </section>
     </div>
   );
 }

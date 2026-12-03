@@ -1,15 +1,13 @@
 import { useEffect, useState } from "react";
 import { useAuth } from "../../context/useAuth";
 import { useDocsById } from "../../hooks/useDocsById";
-import { useDonationSettings } from "../../hooks/useDonationSettings";
-import MarkDonatedForm from "./MarkDonatedForm";
 import { sourceLabel } from "../../services/firestore/donationInterval";
 import {
   reconcileMatchedStatus,
   subscribeToRequestOffers,
-  updateOfferStatus,
 } from "../../services/firestore/requestService";
 import { quantities } from "../../services/firestore/fulfillment";
+import { returnDonation } from "../../services/firestore/donations";
 import {
   OfferStatus,
   RequestStatus,
@@ -54,9 +52,8 @@ const RequestOffersList = ({ request }) => {
   const [actionError, setActionError] = useState("");
   const [busyId, setBusyId] = useState("");
   const [notice, setNotice] = useState("");
-  const [donatingId, setDonatingId] = useState(""); // offer whose donation is being recorded
+  const [returning, setReturning] = useState({ id: "", reason: "" }); // "Not used for this request"
   const donors = useDocsById("donors", offers.map((offer) => offer.donorId));
-  const { settings } = useDonationSettings();
 
   useEffect(() => {
     return subscribeToRequestOffers(
@@ -74,19 +71,19 @@ const RequestOffersList = ({ request }) => {
     );
   }, [requestId]);
 
-  const handleUpdateOfferStatus = async (offer, newStatus, options) => {
+  const handleReturn = async (offer) => {
     setBusyId(offer.id);
     setActionError("");
     setNotice("");
-    const result = await updateOfferStatus(requestId, offer.id, newStatus, currentUser, options);
-    if (!result.success) setActionError(result.error || "Could not update the offer.");
-    else if (newStatus === OfferStatus.donated) {
-      setDonatingId("");
-      setNotice("Donation recorded. The donor is on interval until their next eligible date.");
-    } else if (result.match?.changed && result.match.status === RequestStatus.matched) {
-      setNotice("Confirmed donors now cover every unit needed. The request is marked Donor matched and no longer takes new offers.");
-    } else if (result.match && !result.match.success) {
-      setActionError(`Offer saved, but the request status could not be updated: ${result.match.error}`);
+    const result = await returnDonation(requestId, offer.id, currentUser, returning.reason);
+    if (!result.success) setActionError(result.error);
+    else {
+      setReturning({ id: "", reason: "" });
+      const match = await reconcileMatchedStatus(requestId, currentUser);
+      setNotice(
+        "Donation returned: the donor is told and can choose another request." +
+          (match.success ? "" : ` The request units could not be updated: ${match.error}`)
+      );
     }
     setBusyId("");
   };
@@ -110,7 +107,6 @@ const RequestOffersList = ({ request }) => {
   }
 
   const requestOpen = isRequestOpen(requestStatus);
-  const canRecordDonation = requestOpen || requestStatus === RequestStatus.fulfilled;
   const sorted = [...offers].sort(
     (a, b) => rank(a.status) - rank(b.status) || millis(b.createdAt) - millis(a.createdAt)
   );
@@ -147,8 +143,8 @@ const RequestOffersList = ({ request }) => {
             {reserved > 0 || q.released > 0
               ? ` (${unitsNeeded} needed${reserved > 0 ? `, ${reserved} reserved from PRC stock` : ""}${q.released > 0 ? `, ${q.released} already released` : ""}).`
               : "."}
-            {requestOpen && requestStatus !== RequestStatus.matched && covered < outstanding &&
-              " The request is marked Donor matched automatically once every outstanding unit is covered."}
+            {requestOpen && covered < outstanding &&
+              " New donor offers stop automatically once every outstanding unit is covered."}
           </>
         )}
       </p>
@@ -226,8 +222,21 @@ const RequestOffersList = ({ request }) => {
                   <p className="text-xs text-gray-600">
                     Contact: <span className="font-medium text-gray-800">{offerDonorContact(offer, donors[offer.donorId])}</span>
                   </p>
+                  {!offer.donationId && (pending || confirmed) && (
+                    <p className="text-[11px] text-gray-500">
+                      Legacy promise to donate (before donation-first matching). Read-only: donors now respond with blood PRC already recorded on Screening & Collection.
+                    </p>
+                  )}
                   {offer.status === OfferStatus.withdrawn && (
                     <p className="text-[11px] text-gray-500">The donor withdrew this offer. No action needed.</p>
+                  )}
+                  {offer.donationId && (
+                    <p className="text-[11px] font-semibold text-sky-800">
+                      The donor chose this request for their donated blood (collected {offer.donatedOn || "—"}).
+                    </p>
+                  )}
+                  {offer.status === OfferStatus.notUsed && offer.notUsedReason && (
+                    <p className="text-[11px] text-gray-600">Not used: {offer.notUsedReason}</p>
                   )}
                   {offer.status === OfferStatus.donated && offer.donatedOn && (
                     // This donation's own record: what was applied when PRC recorded it.
@@ -243,50 +252,46 @@ const RequestOffersList = ({ request }) => {
                   )}
                 </div>
 
-                {donatingId === offer.id && (
-                  <MarkDonatedForm
-                    offer={offer}
-                    donor={donors[offer.donorId]}
-                    settings={settings}
-                    busy={busy}
-                    onCancel={() => setDonatingId("")}
-                    onConfirm={(donatedOn) => handleUpdateOfferStatus(offer, OfferStatus.donated, { donatedOn })}
-                  />
+
+                {returning.id === offer.id && (
+                  <div className="space-y-2 rounded-lg border border-gray-200 bg-white p-2">
+                    <label className="block text-xs font-semibold text-gray-700">
+                      Reason the donor will see
+                      <input
+                        value={returning.reason}
+                        onChange={(e) => setReturning({ id: offer.id, reason: e.target.value })}
+                        placeholder="e.g. The request was cancelled"
+                        className="mt-1 block w-full rounded-lg border border-gray-300 px-2 py-1.5 text-xs"
+                      />
+                    </label>
+                    <div className="flex gap-2">
+                      <button onClick={() => setReturning({ id: "", reason: "" })} className="flex-1 rounded-lg border border-gray-300 px-3 py-1.5 text-xs font-semibold">
+                        Back
+                      </button>
+                      <button
+                        disabled={busy || !returning.reason.trim()}
+                        onClick={() => handleReturn(offer)}
+                        className="flex-1 rounded-lg bg-gray-900 px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-50"
+                      >
+                        {busy ? "Saving..." : "Return the donation"}
+                      </button>
+                    </div>
+                  </div>
                 )}
 
                 <div className="flex flex-wrap gap-2 w-full empty:hidden">
-                  {pending && (
-                    <>
-                      <button
-                        disabled={!!busyId}
-                        onClick={() => handleUpdateOfferStatus(offer, OfferStatus.rejected)}
-                        className="flex-1 whitespace-nowrap px-3 py-1.5 text-xs font-semibold text-rose-700 border border-rose-200 hover:bg-rose-50 rounded-lg transition-colors disabled:opacity-50"
-                      >
-                        Decline
-                      </button>
-                      {requestOpen && (
-                        <button
-                          disabled={!!busyId}
-                          onClick={() => handleUpdateOfferStatus(offer, OfferStatus.approved)}
-                          className="flex-1 whitespace-nowrap px-3 py-1.5 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg transition-colors disabled:opacity-50"
-                        >
-                          {busy ? "Saving..." : "Confirm Match"}
-                        </button>
-                      )}
-                    </>
-                  )}
-                  {confirmed && canRecordDonation && donatingId !== offer.id && (
+                  {offer.donationId && offer.status === OfferStatus.donated && !request.donorCollections?.[offer.id] && returning.id !== offer.id && (
                     <button
                       disabled={!!busyId}
-                      onClick={() => {
-                        setActionError("");
-                        setDonatingId(offer.id);
-                      }}
-                      className="flex-1 whitespace-nowrap px-3 py-1.5 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors disabled:opacity-50"
+                      onClick={() => setReturning({ id: offer.id, reason: "" })}
+                      className="flex-1 whitespace-nowrap px-3 py-1.5 text-xs font-semibold text-gray-700 border border-gray-300 hover:bg-gray-50 rounded-lg transition-colors disabled:opacity-50"
                     >
-                      Mark Donated…
+                      Not used for this request…
                     </button>
                   )}
+                  {/* Old "I can donate" promises (before donation-first matching) are
+                      read-only: donors now respond with a donation PRC recorded
+                      (owner decision 2026-12-03). */}
                 </div>
               </div>
             );

@@ -21,10 +21,12 @@ import {
   LuSearch,
   LuSettings,
   LuUserCheck,
+  LuDroplets,
 } from "react-icons/lu";
 import { useBackendStatus } from "../hooks/useBackendStatus";
 import { usePendingRequestCount } from "../hooks/usePendingRequestCount";
 import { usePendingCancellationCount } from "../hooks/usePendingCancellationCount";
+import { useDonorSectionCounts } from "../hooks/useDonorSectionCounts";
 
 const BACKEND_PILL = {
   online: { label: "Backend Online", dot: "bg-emerald-500", classes: "border-emerald-200 bg-emerald-50 text-emerald-800" },
@@ -34,13 +36,35 @@ const BACKEND_PILL = {
   emulator: { label: "Backend off (emulator)", dot: "bg-amber-500", classes: "border-amber-200 bg-amber-50 text-amber-800" },
 };
 
+// The donor journey in order (Official Workflow §3, admin modules §6.2
+// #3-#7). count: the key of useDonorSectionCounts with work waiting for PRC
+// on that page.
 const DONOR_LINKS = [
-  { to: "/donors", end: true, icon: LuUserCheck, label: "Donor Applications" },
-  { to: "/donors/appointments", icon: LuCalendarClock, label: "Appointments" },
-  { to: "/donors/screening", icon: LuClipboardCheck, label: "Screening & Collection" },
-  { to: "/donors/active", icon: LuHeartPulse, label: "Donors" },
-  { to: "/donors/archive", icon: LuArchive, label: "Archived Donors" },
+  // Also active on an applicant page (/donors/applications/:id).
+  {
+    to: "/donors",
+    end: true,
+   
+    icon: LuUserCheck,
+    label: "Applications",
+    hint: "Review applications and cancellation requests",
+    count: "applications",
+    alsoActive: "/donors/applications/",
+  },
+  { to: "/donors/appointments", icon: LuCalendarClock, label: "Appointments", hint: "Bookings to confirm, schedule, walk-ins, emergency cancel", count: "appointments" },
+  { to: "/donors/screening", icon: LuClipboardCheck, label: "Screening & Collection", hint: "Record each visit: blood type, screening, donation", count: "screening" },
+  { to: "/donors/donations", icon: LuDroplets, label: "Donations", hint: "Lab result, available for matching, assigned, PRC stock", count: "donations" },
+  { to: "/donors/active", icon: LuHeartPulse, label: "Donor Records", hint: "Every approved donor: donations, next eligible date, stop requests", count: "active" },
 ];
+const ARCHIVE_LINK = { to: "/donors/archive", icon: LuArchive, label: "Archived Donors", hint: "Archived donor records" };
+
+/** Red count badge, shown only when there is work waiting. */
+const CountBadge = ({ value, title }) =>
+  value > 0 ? (
+    <span title={title} className="ml-auto rounded-full bg-[#F0545D] px-1.5 py-px text-[10px] font-bold tabular-nums text-white">
+      {value > 99 ? "99+" : value}
+    </span>
+  ) : null;
 
 const SectionLabel = ({ collapsed, children }) =>
   collapsed ? (
@@ -64,6 +88,7 @@ const AdminLayout = () => {
   const cancellationCount = usePendingCancellationCount() || 0;
   // Everything waiting for PRC: new requests and cancellation requests (X2).
   const pendingCount = newRequestCount + cancellationCount;
+  const donorCounts = useDonorSectionCounts();
   const pendingTitle = [
     newRequestCount && `${newRequestCount} new request(s) waiting for review`,
     cancellationCount && `${cancellationCount} cancellation request(s)`,
@@ -173,8 +198,13 @@ const AdminLayout = () => {
               </NavLink>
 
               {collapsed ? (
-                <NavLink to="/donors" title="Apply Donors" className={({ isActive }) => linkClasses(isActive || isDonorsPath, true)}>
+                <NavLink
+                  to="/donors"
+                  title={donorCounts?.total ? `Donors: ${donorCounts.total} waiting for PRC` : "Donors"}
+                  className={({ isActive }) => `${linkClasses(isActive || isDonorsPath, true)} relative`}
+                >
                   <LuUsers size={18} />
+                  {donorCounts?.total > 0 && <span className="absolute right-2 top-2 h-2 w-2 rounded-full bg-[#F0545D] ring-2 ring-[#18181B]" />}
                 </NavLink>
               ) : (
                 <div>
@@ -185,27 +215,47 @@ const AdminLayout = () => {
                   >
                     <span className="flex items-center gap-3">
                       <LuUsers size={18} className="shrink-0" />
-                      Apply Donors
+                      Donors
                     </span>
-                    {isDonorsOpen ? <LuChevronUp size={15} /> : <LuChevronDown size={15} />}
+                    <span className="flex items-center gap-2">
+                      {!isDonorsOpen && <CountBadge value={donorCounts?.total} title="Donor work waiting for PRC" />}
+                      {isDonorsOpen ? <LuChevronUp size={15} /> : <LuChevronDown size={15} />}
+                    </span>
                   </button>
                   {isDonorsOpen && (
                     <div className="ml-5 mt-1 space-y-0.5 border-l border-white/10 pl-3">
-                      {DONOR_LINKS.map(({ to, end, icon: Icon, label }) => (
+                      {DONOR_LINKS.map(({ to, end, icon: Icon, label, hint, count, alsoActive }) => (
                         <NavLink
                           key={to}
                           to={to}
                           end={end}
+                          title={hint}
                           className={({ isActive }) =>
-                            `flex items-center gap-2 rounded-lg px-3 py-2 text-xs font-semibold transition-colors ${
-                              isActive ? "bg-white/10 text-white" : "text-zinc-500 hover:bg-white/5 hover:text-zinc-200"
+                            `flex items-center gap-2 rounded-lg px-2.5 py-2 text-xs font-semibold transition-colors ${
+                              isActive || (alsoActive && location.pathname.startsWith(alsoActive))
+                                ? "bg-white/10 text-white"
+                                : "text-zinc-500 hover:bg-white/5 hover:text-zinc-200"
                             }`
                           }
                         >
-                          <Icon size={14} />
+                          <Icon size={14} className="shrink-0" />
                           <span className="truncate">{label}</span>
+                          <CountBadge value={donorCounts?.[count]} title={`${donorCounts?.[count]} waiting for PRC`} />
                         </NavLink>
                       ))}
+                      <div className="mx-2 my-1 border-t border-white/10" />
+                      <NavLink
+                        to={ARCHIVE_LINK.to}
+                        title={ARCHIVE_LINK.hint}
+                        className={({ isActive }) =>
+                          `flex items-center gap-2 rounded-lg px-2.5 py-2 text-xs font-semibold transition-colors ${
+                            isActive ? "bg-white/10 text-white" : "text-zinc-500 hover:bg-white/5 hover:text-zinc-200"
+                          }`
+                        }
+                      >
+                        <ARCHIVE_LINK.icon size={14} />
+                        <span className="truncate">{ARCHIVE_LINK.label}</span>
+                      </NavLink>
                     </div>
                   )}
                 </div>
