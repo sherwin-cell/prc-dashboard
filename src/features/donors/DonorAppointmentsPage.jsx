@@ -21,6 +21,8 @@ import {
   subscribeToSlots,
   timeLabel,
   isOpenBooking,
+  moveBooking,
+  moveTargets,
   visitDayFor,
   walkInPlacesOf,
 } from "../../services/firestore/appointmentSlots";
@@ -50,20 +52,36 @@ const statusOf = (donor) => String(donor.appointment?.status || "").toLowerCase(
 /** Monday of the week that contains `date` ("YYYY-MM-DD"). */
 const mondayOf = (date) => addDays(date, -((new Date(`${date}T00:00:00Z`).getUTCDay() + 6) % 7));
 
-/** A reason prompt for decline / cancel / emergency. */
-function ReasonDialog({ title, help, button, onCancel, onConfirm, busy }) {
+/** A reason prompt for decline / cancel / emergency / change of day.
+ * With `choices` ([{ id, label }]) PRC also picks one (the new day). */
+function ReasonDialog({ title, help, button, choices, onCancel, onConfirm, busy }) {
   const [reason, setReason] = useState("");
+  const [choice, setChoice] = useState(choices?.[0]?.id || "");
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4" role="dialog" aria-modal="true">
       <div className="w-full max-w-md space-y-3 rounded-2xl bg-white p-6 shadow-xl">
         <h3 className="text-lg font-bold text-gray-900">{title}</h3>
         <p className="text-sm text-gray-600">{help}</p>
+        {choices && (
+          choices.length === 0 ? (
+            <p className="rounded-xl bg-amber-50 p-2.5 text-sm text-amber-800">No open day with a free booking place. Open a day or change a day's places first.</p>
+          ) : (
+            <label className="block text-xs font-semibold text-gray-700">
+              New day
+              <select value={choice} onChange={(e) => setChoice(e.target.value)} className="mt-1 block w-full rounded-xl border border-gray-300 p-2.5 text-sm">
+                {choices.map((c) => (
+                  <option key={c.id} value={c.id}>{c.label}</option>
+                ))}
+              </select>
+            </label>
+          )
+        )}
         <textarea rows={3} maxLength={300} value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Reason the donor will see" className="w-full rounded-xl border border-gray-300 p-2.5 text-sm" />
         <div className="flex gap-2">
           <button onClick={onCancel} className="flex-1 rounded-xl border border-gray-300 px-4 py-2 text-sm font-semibold">
             Back
           </button>
-          <button onClick={() => onConfirm(reason)} disabled={busy || !reason.trim()} className="flex-1 rounded-xl bg-rose-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">
+          <button onClick={() => onConfirm(reason, choice)} disabled={busy || !reason.trim() || (choices && !choice)} className="flex-1 rounded-xl bg-rose-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">
             {busy ? "Saving..." : button}
           </button>
         </div>
@@ -225,15 +243,17 @@ export default function DonorAppointmentsPage() {
   const visitDay = visitDayFor(slots, today);
   const btn = "inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold disabled:opacity-50";
 
-  const confirmPrompt = async (reason) => {
+  const confirmPrompt = async (reason, choice) => {
     const { kind, id } = prompt;
     const actions = {
+      move: () => moveBooking(id, currentUser, choice, reason),
       decline: () => declineBooking(id, currentUser, reason),
       cancel: () => cancelBooking(id, currentUser, reason),
       cancelSlot: () => cancelSlot(id, currentUser, reason),
       cancelDay: () => cancelDay(id, currentUser, reason),
     };
     const messages = {
+      move: (r) => `Visit moved to ${dayLabel(r.visitDate, { weekday: "long", month: "long", day: "numeric" })}. The donor is notified.`,
       decline: "Booking declined. The donor is notified.",
       cancel: "Appointment cancelled. The donor is notified.",
       cancelSlot: (r) => `Slot cancelled. ${r.donorsCancelled} donor(s) notified.`,
@@ -293,6 +313,27 @@ export default function DonorAppointmentsPage() {
             <span className="self-center text-[11px] text-gray-500">
               Came in / No-show from {a.date === today ? timeLabel(a.startTime) : `${dayLabel(a.date)}, ${timeLabel(a.startTime)}`}
             </span>
+          )}
+          {status === BookingStatus.scheduled && !past && (
+            <button
+              disabled={!!busyId}
+              onClick={() =>
+                setPrompt({
+                  kind: "move",
+                  id: donor.id,
+                  title: "Change visit day",
+                  help: "The visit stays confirmed. The old place is freed and the donor is notified of the new day with your reason.",
+                  button: "Change day",
+                  choices: moveTargets(slots, a, today).map((s) => ({
+                    id: s.id,
+                    label: `${dayLabel(s.date, { weekday: "short", month: "short", day: "numeric" })}, ${timeLabel(s.startTime, s.endTime)} (${(s.capacity || 0) - (s.booked || 0)} free)`,
+                  })),
+                })
+              }
+              className={`${btn} border border-sky-200 text-sky-800`}
+            >
+              <CalendarClock size={13} /> Change day
+            </button>
           )}
           {status === BookingStatus.scheduled && !past && (
             <button disabled={!!busyId} onClick={() => setPrompt({ kind: "cancel", id: donor.id, title: "Cancel appointment", help: "The donor is notified with your reason and can book again.", button: "Cancel appointment" })} className={`${btn} border border-gray-300 text-gray-700`}>

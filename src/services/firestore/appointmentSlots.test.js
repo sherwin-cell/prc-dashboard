@@ -189,3 +189,53 @@ describe("visit requests: PRC's confirmation sets the day", async () => {
     expect(isOpenBooking({ status: "scheduled", date: addDays(today, -1) }, today)).toBe(false);
   });
 });
+
+describe("PRC changes the day of a confirmed visit (§6.2 #4)", async () => {
+  const { moveBooking, moveTargets, phToday, addDays } = await import("./appointmentSlots");
+  const today = phToday();
+  const later = addDays(today, 3);
+  const NEW = `appointment_slots/${later}_0800`;
+
+  beforeEach(() => {
+    fake.store.seed(NEW, { date: later, startTime: "08:00", endTime: "15:00", capacity: 5, booked: 1, status: "open" });
+  });
+
+  it("offers open days from tomorrow with a free place, never the current one", () => {
+    const slots = [
+      { id: "now", date: today, startTime: "08:00", capacity: 5, booked: 0, status: "open" },
+      { id: "cur", date: addDays(today, 2), startTime: "08:00", capacity: 5, booked: 1, status: "open" },
+      { id: "full", date: addDays(today, 2), startTime: "10:00", capacity: 2, booked: 2, status: "open" },
+      { id: "shut", date: addDays(today, 4), startTime: "08:00", capacity: 5, booked: 0, status: "cancelled" },
+      { id: "ok2", date: addDays(today, 5), startTime: "08:00", capacity: 5, booked: 0, status: "open" },
+      { id: "ok1", date: addDays(today, 1), startTime: "08:00", capacity: 5, booked: 4, status: "open" },
+    ];
+    expect(moveTargets(slots, { slotId: "cur" }, today).map((s) => s.id)).toEqual(["ok1", "ok2"]);
+  });
+
+  it("moves the visit: old place freed, new place taken, reason kept", async () => {
+    const result = await moveBooking("d2", ADMIN, `${later}_0800`, "PRC blood drive that day");
+    expect(result).toMatchObject({ success: true, visitDate: later });
+    expect(fake.store.read(SLOT).booked).toBe(1);
+    expect(fake.store.read(NEW).booked).toBe(2);
+    const donor = fake.store.read("donors/d2");
+    expect(donor.appointmentStatus).toBe("scheduled");
+    expect(donor.appointment).toMatchObject({
+      status: "scheduled",
+      slotId: `${later}_0800`,
+      date: later,
+      time: "8:00 AM - 3:00 PM",
+      reason: "PRC blood drive that day",
+      movedFrom: { date: "2026-12-08", slotId: "2026-12-08_0900" },
+      decidedBy: "prc-admin",
+    });
+    expect(donor.appointment.reminderSentFor).toBeUndefined();
+  });
+
+  it("needs a reason, a confirmed visit and a free open day", async () => {
+    expect((await moveBooking("d2", ADMIN, `${later}_0800`, " ")).success).toBe(false);
+    expect((await moveBooking("d1", ADMIN, `${later}_0800`, "Clash")).success).toBe(false); // only requested
+    fake.store.seed(NEW, { date: later, startTime: "08:00", capacity: 1, booked: 1, status: "open" });
+    expect((await moveBooking("d2", ADMIN, `${later}_0800`, "Clash")).error).toMatch(/filled up/);
+    expect(fake.store.read(SLOT).booked).toBe(2); // nothing changed
+  });
+});

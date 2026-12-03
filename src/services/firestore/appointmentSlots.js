@@ -248,6 +248,76 @@ export const declineBooking = wrap((donorId, adminUser, reason) => decideBooking
 export const cancelBooking = wrap((donorId, adminUser, reason) => decideBooking(donorId, adminUser, BookingStatus.cancelled, reason));
 
 /**
+ * Open days a confirmed visit can move to (Official Workflow §6.2 #4,
+ * "schedule or update appointments"): from tomorrow, open, with a free
+ * booking place, and not the visit's current slot. Earliest first.
+ */
+export function moveTargets(slots, appointment, today) {
+  const from = addDays(today, 1);
+  return (slots || [])
+    .filter((s) => s.id !== appointment?.slotId && norm(s.status) === "open" && s.date >= from)
+    .filter((s) => (Number(s.booked) || 0) < (Number(s.capacity) || 0))
+    .sort((a, b) => `${a.date} ${a.startTime}`.localeCompare(`${b.date} ${b.startTime}`));
+}
+
+/**
+ * PRC moves a confirmed visit to another open day (reason required). The old
+ * place is freed and a place on the new day is taken in one transaction; the
+ * visit stays confirmed. The backend sees the new date and tells the donor.
+ */
+export const moveBooking = wrap(async (donorId, adminUser, newSlotId, reason) => {
+  requireAdmin(adminUser);
+  const text = String(reason || "").trim();
+  if (!text) throw new Error("Give the donor a reason.");
+  if (!newSlotId) throw new Error("Choose the new day.");
+  let visitDate = "";
+  await runTransaction(db, async (tx) => {
+    const ref = doc(db, "donors", donorId);
+    const snap = await tx.get(ref);
+    if (!snap.exists()) throw new Error("Donor not found.");
+    const appointment = snap.data().appointment || {};
+    if (norm(appointment.status) !== BookingStatus.scheduled) throw new Error("Only a confirmed visit can be moved.");
+    if (appointment.slotId === newSlotId) throw new Error("The visit is already on that day.");
+    const slotRef = doc(db, SLOTS, newSlotId);
+    const slotSnap = await tx.get(slotRef);
+    const slot = slotSnap.exists() ? slotSnap.data() : null;
+    if (!slot || norm(slot.status) !== "open") throw new Error("That day is no longer open. Refresh and try again.");
+    if ((Number(slot.booked) || 0) >= (Number(slot.capacity) || 0)) throw new Error("That day just filled up. Refresh and try again.");
+    // Reads before writes: the old slot is read inside freePlace.
+    await freePlace(tx, appointment);
+    tx.update(slotRef, { booked: (Number(slot.booked) || 0) + 1, updatedAt: serverTimestamp() });
+    visitDate = slot.date;
+    // A new day needs its own day-before notice.
+    const rest = { ...appointment };
+    delete rest.reminderSentFor;
+    tx.update(ref, {
+      appointment: {
+        ...rest,
+        slotId: newSlotId,
+        date: slot.date,
+        startTime: slot.startTime,
+        endTime: slot.endTime || "",
+        time: timeLabel(slot.startTime, slot.endTime),
+        location: slot.location || DEFAULT_LOCATION,
+        movedFrom: { date: appointment.date || "", slotId: appointment.slotId || "" },
+        // Moved to tomorrow: this notice is the day-before notice.
+        ...(slot.date === addDays(phToday(), 1) ? { reminderSentFor: slot.date } : {}),
+        status: BookingStatus.scheduled,
+        reason: text,
+        decidedAt: serverTimestamp(),
+        decidedBy: adminUser.uid,
+      },
+      appointmentStatus: BookingStatus.scheduled,
+      appointmentUpdatedAt: serverTimestamp(),
+      appointmentUpdatedBy: adminUser.uid,
+      updatedAt: serverTimestamp(),
+    });
+  });
+  await logAdminAction(adminUser, "APPOINTMENT_MOVED", donorId, `Moved to ${visitDate}. Reason: ${text}`);
+  return { success: true, visitDate };
+});
+
+/**
  * Emergency (PRC meeting, event): cancel a slot. Nobody can book it, and
  * every donor booked there is cancelled with the reason and notified.
  */
