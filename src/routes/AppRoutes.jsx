@@ -114,6 +114,10 @@ const AppRoutes = () => {
             path="/settings"
             element={<SettingsPage />}
           />
+          <Route
+            path="/settings/:section"
+            element={<SettingsPage />}
+          />
 
           {/* Chat */}
           <Route

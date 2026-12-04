@@ -1,5 +1,6 @@
-import { useState } from "react";
-import { LuCircleAlert, LuCircleCheck, LuHourglass, LuSettings, LuTriangleAlert } from "react-icons/lu";
+import { useEffect, useState } from "react";
+import { Link, Navigate, useParams, useSearchParams } from "react-router-dom";
+import { LuActivity, LuArrowLeft, LuChevronRight, LuCircleAlert, LuCircleCheck, LuDroplet, LuHistory, LuHourglass, LuServer, LuSettings, LuTriangleAlert, LuUserRound } from "react-icons/lu";
 
 import LoadingSpinner from "../../components/common/LoadingSpinner";
 import { useAuth } from "../../context/useAuth";
@@ -14,6 +15,12 @@ import {
   validateIntervalInput,
 } from "../../services/firestore/donationInterval";
 import { saveDonationInterval } from "../../services/firestore/donationIntervalService";
+import { subscribeToAuditLogsByAction, subscribeToRecentAuditLogs } from "../../services/auditService";
+import { useBackendStatus } from "../../hooks/useBackendStatus";
+import AccountSection from "./AccountSection";
+import ActivitySection from "./ActivitySection";
+import SystemSection from "./SystemSection";
+import { actionLabel, sortLogs } from "./settingsView";
 
 const formatDate = (ymd) => {
   if (!ymd) return "—";
@@ -221,20 +228,52 @@ const settingsKey = (settings) => {
   return `${d.months}|${d.status}|${d.confirmationNote}|${d.fromFallback}`;
 };
 
-export default function SettingsPage() {
-  const { settings, loading, error } = useDonationSettings();
+/** Earlier saves of the whole-blood interval, from audit_logs. */
+function IntervalHistory() {
+  const [logs, setLogs] = useState(null);
+  const [all, setAll] = useState(false);
+
+  useEffect(
+    () => subscribeToAuditLogsByAction("UPDATE_DONATION_INTERVAL", (list) => setLogs(sortLogs(list)), () => setLogs([])),
+    []
+  );
+
+  if (!logs) return null;
+  const shown = all ? logs : logs.slice(0, 5);
 
   return (
-    <div className="mx-auto max-w-5xl space-y-6 p-4 sm:p-6">
-      <header className="flex items-center gap-3">
-        <div className="rounded-xl bg-gray-100 p-3 text-gray-700">
-          <LuSettings size={24} />
-        </div>
-        <div>
-          <h1 className="text-2xl font-bold text-gray-900">Settings</h1>
-          <p className="text-sm text-gray-500">PRC-controlled values used across Blood-Connect.</p>
-        </div>
-      </header>
+    <section className="rounded-2xl border border-gray-200 bg-white p-5 shadow-xs">
+      <h2 className="flex items-center gap-2 text-base font-bold text-gray-900">
+        <LuHistory size={18} /> Change history
+      </h2>
+      {logs.length === 0 ? (
+        <p className="mt-2 text-sm text-gray-500">The interval has not been changed in this portal yet.</p>
+      ) : (
+        <ol className="mt-3 space-y-3 border-l-2 border-gray-100 pl-4">
+          {shown.map((l) => (
+            <li key={l.id} className="relative">
+              <span className="absolute -left-[1.4rem] top-1.5 h-2.5 w-2.5 rounded-full bg-[#D32F2F] ring-2 ring-white" aria-hidden="true" />
+              <p className="text-sm text-gray-900">{l.details || "Interval updated"}</p>
+              <p className="text-xs text-gray-500">
+                {formatTimestamp(l.timestamp) || "Just now"} · by {l.adminName || l.adminEmail || "Admin"}
+              </p>
+            </li>
+          ))}
+        </ol>
+      )}
+      {logs.length > 5 && (
+        <button type="button" onClick={() => setAll((a) => !a)} className="mt-3 text-sm font-semibold text-[#B71C1C] hover:underline">
+          {all ? "Show fewer" : `Show all ${logs.length}`}
+        </button>
+      )}
+    </section>
+  );
+}
+
+function DonationRules() {
+  const { settings, loading, error } = useDonationSettings();
+  return (
+    <div className="space-y-6">
       {error && (
         <div role="alert" className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">
           {error}
@@ -247,6 +286,121 @@ export default function SettingsPage() {
         // (this admin saving, or another admin elsewhere).
         <DonationIntervalCard key={settingsKey(settings)} settings={settings} />
       )}
+      <IntervalHistory />
     </div>
   );
+}
+
+const SECTIONS = [
+  { id: "donation", label: "Donation rules", icon: LuDroplet, hint: "Donation interval and its change history", Section: DonationRules },
+  { id: "account", label: "Account & security", icon: LuUserRound, hint: "Your profile, password and sign-out", Section: AccountSection },
+  { id: "system", label: "System status", icon: LuServer, hint: "Backend, notifications and database", Section: SystemSection },
+  { id: "activity", label: "Activity log", icon: LuActivity, hint: "Every change admins made in this portal", Section: ActivitySection },
+];
+
+const BACKEND_TEXT = {
+  online: ["Backend online", "text-emerald-700"],
+  offline: ["Backend not responding", "text-rose-700"],
+  checking: ["Checking backend…", "text-gray-500"],
+  unconfigured: ["Backend not configured", "text-amber-700"],
+  emulator: ["Emulator mode", "text-amber-700"],
+};
+
+/** One live line under each section on the Settings menu. */
+function useSummaries() {
+  const { currentUser } = useAuth();
+  const { settings, loading } = useDonationSettings();
+  const backend = useBackendStatus();
+  const [latest, setLatest] = useState(undefined);
+
+  useEffect(() => subscribeToRecentAuditLogs(1, (logs) => setLatest(logs[0] || null), () => setLatest(null)), []);
+
+  const interval = defaultInterval(settings, DonationType.wholeBlood);
+  return {
+    donation: loading
+      ? ["Loading…", "text-gray-500"]
+      : [`Whole blood: ${interval.months} month${interval.months === 1 ? "" : "s"} · ${interval.confirmed ? "confirmed by PRC" : "awaiting PRC confirmation"}`, interval.confirmed ? "text-emerald-700" : "text-amber-700"],
+    account: [currentUser?.email || "Signed in", "text-gray-600"],
+    system: BACKEND_TEXT[backend] || BACKEND_TEXT.checking,
+    activity:
+      latest === undefined
+        ? ["Loading…", "text-gray-500"]
+        : latest
+          ? [`Latest: ${actionLabel(latest.action)} · ${formatTimestamp(latest.timestamp) || "just now"}`, "text-gray-600"]
+          : ["No activity yet", "text-gray-500"],
+  };
+}
+
+/** /settings: the menu. Each section opens on its own screen. */
+function SettingsMenu() {
+  const summaries = useSummaries();
+  return (
+    <div className="mx-auto max-w-4xl space-y-6 p-4 sm:p-6">
+      <header className="flex items-center gap-3">
+        <div className="rounded-xl bg-gray-100 p-3 text-gray-700">
+          <LuSettings size={24} />
+        </div>
+        <div>
+          <h1 className="text-2xl font-bold text-gray-900">Settings</h1>
+          <p className="text-sm text-gray-500">PRC-controlled values, your account, and the health of Blood-Connect.</p>
+        </div>
+      </header>
+
+      <ul className="divide-y divide-gray-100 overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-xs">
+        {SECTIONS.map((s) => {
+          const [line, tone] = summaries[s.id];
+          return (
+            <li key={s.id}>
+              <Link to={`/settings/${s.id}`} className="group flex items-center gap-4 px-5 py-4 hover:bg-gray-50">
+                <span className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-red-50 text-[#B71C1C]">
+                  <s.icon size={20} />
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block text-base font-bold text-gray-900">{s.label}</span>
+                  <span className="block text-sm text-gray-500">{s.hint}</span>
+                  <span className={`mt-0.5 block truncate text-xs font-semibold ${tone}`}>{line}</span>
+                </span>
+                <LuChevronRight size={20} className="shrink-0 text-gray-300 group-hover:text-gray-500" />
+              </Link>
+            </li>
+          );
+        })}
+      </ul>
+    </div>
+  );
+}
+
+/** /settings/:section: one section on its own screen. */
+function SettingsSection({ section }) {
+  const { Section } = section;
+  return (
+    <div className="mx-auto max-w-5xl space-y-5 p-4 sm:p-6">
+      <Link to="/settings" className="inline-flex items-center gap-1.5 text-sm font-semibold text-[#B71C1C] hover:underline">
+        <LuArrowLeft size={16} /> Settings
+      </Link>
+      <header className="flex items-center gap-3">
+        <div className="rounded-xl bg-red-50 p-3 text-[#B71C1C]">
+          <section.icon size={24} />
+        </div>
+        <div>
+          <h1 className="text-2xl font-bold text-gray-900">{section.label}</h1>
+          <p className="text-sm text-gray-500">{section.hint}</p>
+        </div>
+      </header>
+      <Section />
+    </div>
+  );
+}
+
+export default function SettingsPage() {
+  const { section: sectionId } = useParams();
+  const [params] = useSearchParams();
+
+  // Old links used /settings?tab=…
+  const legacyTab = params.get("tab");
+  if (!sectionId && legacyTab && SECTIONS.some((s) => s.id === legacyTab)) return <Navigate to={`/settings/${legacyTab}`} replace />;
+  if (!sectionId) return <SettingsMenu />;
+
+  const section = SECTIONS.find((s) => s.id === sectionId);
+  return section ? <SettingsSection key={section.id} section={section} /> : <Navigate to="/settings" replace />;
 }
