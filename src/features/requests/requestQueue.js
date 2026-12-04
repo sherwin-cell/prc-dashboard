@@ -1,4 +1,4 @@
-// Tabs, urgency, filters, KPIs, next steps and CSV export for the Blood
+// Tabs, urgency, filters, KPIs and next steps for the Blood
 // Requests page. The tabs follow the Official Workflow (section 2): Pending
 // Review, Cancellation Requested, Approved, Ready for Pickup, Fulfilled,
 // then the closed and archived requests. PRC stock is not a status: an
@@ -11,7 +11,6 @@ import {
   outstandingUnitsOf,
   pendingCancellationOf,
   releasedUnitsOf,
-  requestStateLabel,
   reservedUnitsOf,
   unitsNeededOf,
 } from "../../constants/statuses";
@@ -366,35 +365,6 @@ export const userNameOf = (profile) => {
   if (!profile) return "";
   return personNameOf(profile, "", profile.fullName || profile.displayName || profile.name || profile.email || "");
 };
-
-// Spreadsheet apps run cells that start with these as formulas.
-const csvCell = (value) => {
-  let text = String(value ?? "");
-  if (/^[=+\-@\t\r]/.test(text)) text = `'${text}`;
-  return /[",\n\r]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
-};
-
-/** CSV of the given rows ({ request, requesterName, municipality }). */
-export function requestsCsv(rows) {
-  const header = [
-    "Request ID", "Patient", "Requester", "Blood type", "Units", "Component", "Hospital",
-    "Municipality", "Needed by", "Urgency", "Status", "Archived", "PRC reserved units", "Units released", "Submitted",
-  ];
-  const lines = rows.map(({ request, requesterName, municipality }) => {
-    const urgency = showsUrgency(request) ? urgencyOf(request).label : "";
-    const due = neededByOf(request);
-    const created = toDate(request.createdAt);
-    return [
-      request.id, patientNameOf(request), requesterName, request.bloodType, unitsNeededOf(request),
-      request.component || "Whole Blood", request.hospitalName || request.hospital, municipality,
-      due ? due.toISOString().slice(0, 10) : "", urgency, requestStateLabel(request),
-      isRequestArchived(request) ? "yes" : "", reservedUnitsOf(request) || "",
-      request.fulfillment ? releasedUnitsOf(request) : "",
-      created ? created.toISOString() : "",
-    ].map(csvCell).join(",");
-  });
-  return [header.map(csvCell).join(","), ...lines].join("\r\n");
-}
 
 /** The patient's full name, "First Middle Last". */
 export const patientNameOf = (request) => personNameOf(request, "patient", request?.patientName);

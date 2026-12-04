@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { Navigate, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { collection, onSnapshot, orderBy, query } from "firebase/firestore";
-import { LuDownload } from "react-icons/lu";
 import { db } from "../../firebase/config";
 import BloodRequestsPage from "./BloodRequestsPage";
 import RequestKpis from "./RequestKpis";
@@ -11,7 +10,6 @@ import {
   municipalityOf,
   queueTabOf,
   requestKpis,
-  requestsCsv,
   showsUrgency,
   sortRequests,
   matchesUrgencyFilter,
@@ -22,15 +20,6 @@ import { useUserProfiles } from "../../hooks/useDocsById";
 const TAB_IDS = QUEUE_TABS.map((t) => t.id);
 // URL parameter for each filter; the header search writes q.
 const PARAM = { tab: "tab", search: "q", bloodType: "type", municipality: "muni", urgency: "urgency", selected: "request" };
-
-function downloadCsv(text) {
-  const stamp = new Date().toISOString().slice(0, 10);
-  // BOM so Excel opens names with ñ correctly.
-  const url = URL.createObjectURL(new Blob(["﻿", text], { type: "text/csv;charset=utf-8" }));
-  const link = Object.assign(document.createElement("a"), { href: url, download: `blood-requests-${stamp}.csv` });
-  link.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
 
 /**
  * Blood Requests: KPI cards and the filterable table, grouped by workflow
@@ -128,21 +117,11 @@ const ParentBloodRequestsManager = () => {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-extrabold text-gray-900">Blood Requests</h1>
-          <p className="mt-1 text-sm text-gray-600">
-            Each tab is a step of the request workflow. Open a request to see its next step.
-          </p>
-        </div>
-        <button
-          onClick={() => downloadCsv(requestsCsv(rows))}
-          disabled={loading || rows.length === 0}
-          title="Download the requests in the table as CSV"
-          className="inline-flex items-center gap-2 rounded-xl border border-gray-200 bg-white px-4 py-2 text-xs font-semibold text-gray-700 shadow-xs transition-colors hover:bg-gray-50 disabled:opacity-50"
-        >
-          <LuDownload size={15} /> Export CSV
-        </button>
+      <div>
+        <h1 className="text-2xl font-extrabold text-gray-900">Blood Requests</h1>
+        <p className="mt-1 text-sm text-gray-600">
+          Each tab is a step of the request workflow. Open a request to see its next step.
+        </p>
       </div>
 
       <RequestKpis kpis={kpis} loading={loading} onPick={onPick} />
