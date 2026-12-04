@@ -247,7 +247,7 @@ const DashboardPage = () => {
       key: 'face',
       count: stats.faceReviews,
       label: 'account(s) with a failed face match',
-      to: '/users',
+      to: '/users?state=face_failed',
       icon: LuScanFace,
       tone: 'text-violet-700 bg-violet-50',
     },

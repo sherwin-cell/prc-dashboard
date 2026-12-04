@@ -60,6 +60,23 @@ export const getUsers = async () => {
 };
 
 /**
+ * Everything the Users page lists, read together: users, donor records
+ * (donors/{uid}) and blood requests (for each user's related records).
+ */
+export const getUsersOverviewData = async () => {
+  const [users, donors, requests] = await Promise.all([
+    getUsers(),
+    getDocs(collection(db, "donors")),
+    getDocs(collection(db, "blood_requests")),
+  ]);
+  return {
+    users,
+    donors: donors.docs.map((d) => ({ ...d.data(), id: d.id })),
+    requests: requests.docs.map((d) => ({ ...d.data(), id: d.id })),
+  };
+};
+
+/**
  * Get one user by Firebase UID.
  */
 export const getUserById = async (userId) => {
