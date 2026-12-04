@@ -20,6 +20,12 @@ export function matchChatTitle(chat) {
   return `${names[requesterId] || "Requester"} ↔ ${names[donorId] || "Donor"}`;
 }
 
+/** Title of a conversation: the user's name, or "Requester ↔ Donor" for an old match chat. */
+export const nameOfChat = (chat) => (isMatchChat(chat) ? matchChatTitle(chat) : chat?.userName || "Anonymous user");
+
+/** The user who writes to PRC in a support chat. */
+export const userIdOf = (chat) => chat?.userId || (chat?.participants || []).find((p) => p !== PRC_SUPPORT_ID) || "";
+
 /** Name shown for a message sender. */
 export function senderName(chat, senderId) {
   if (senderId === PRC_SUPPORT_ID || senderId === "prc_bot_support") return "PRC Support";

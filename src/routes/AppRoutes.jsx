@@ -30,7 +30,6 @@ import SettingsPage from '../features/settings/SettingsPage';
 
 // Chat
 import AdminChatListPage from '../features/chat/AdminChatListPage';
-import AdminChatRoomPage from '../features/chat/AdminChatRoomPage';
 
 // Announcements
 import AnnouncementsPage from '../features/announcements/AnnouncementsPage';
@@ -124,7 +123,7 @@ const AppRoutes = () => {
 
           <Route
             path="/chat/:chatId"
-            element={<AdminChatRoomPage />}
+            element={<AdminChatListPage />}
           />
 
           <Route
